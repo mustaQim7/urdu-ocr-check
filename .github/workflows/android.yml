@@ -48,10 +48,17 @@ jobs:
           printf 'avd.ini.encoding=UTF-8\npath=%s/ocrtest.avd\ntarget=android-34\n' \
             "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/ocrtest.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx ocrtest
-          accel=off
-          if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=on; fi
+          # Grant just the hosted job's group access to the VM accelerator.
+          # This runner is temporary. Keep the device mode private to the group.
+          test -c /dev/kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -accel-check
           "$ANDROID_HOME/emulator/emulator" @ocrtest -no-window -no-audio -no-boot-anim \
-            -no-snapshot -no-metrics -gpu swiftshader_indirect -accel "$accel" >"$RUNNER_TEMP/boot.log" 2>&1 &
+            -no-snapshot -no-metrics -gpu swiftshader_indirect -accel on >"$RUNNER_TEMP/boot.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
           for _ in {1..100}; do
