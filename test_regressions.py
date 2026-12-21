@@ -161,3 +161,12 @@ class FileTests(unittest.TestCase):
     def test_blank_line_number_in_human_output(self):
         self.pred.write_bytes(b"\n")
         self.assertIn("Blank predictions (first 10 lines) 1", self.call(self.ref, self.pred))
+
+    def test_help_is_safe_with_non_ascii_program_path(self):
+        from unittest.mock import patch
+        with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
+            help_text = self.call("--help")
+            self.assertNotIn("Private", help_text)
+            self.assertNotIn("آزمائش", help_text)
+            self.assertIn("urdu-ocr-check", help_text)
+            help_text.encode("cp1252")

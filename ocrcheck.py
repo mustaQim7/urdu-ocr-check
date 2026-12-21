@@ -164,7 +164,7 @@ def percentage(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="urdu-ocr-check", description=__doc__, allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"Urdu OCR Check {__version__}")
     parser.add_argument("files", nargs="*", metavar="FILE", help="Reference file then OCR file")
     parser.add_argument("--demo", action="store_true", help="Try three invented Urdu lines")
