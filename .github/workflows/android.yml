@@ -35,6 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-34;default;x86_64"
           sdkmanager --install emulator "$image" </dev/null
           avdmanager create avd --name ocrtest --package "$image" <<< no
@@ -44,7 +45,11 @@ jobs:
             -no-snapshot -no-metrics -gpu swiftshader_indirect -accel "$accel" >"$RUNNER_TEMP/boot.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          if ! timeout 300 adb wait-for-device; then tail -60 "$RUNNER_TEMP/boot.log"; exit 1; fi
+          for _ in {1..100}; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then tail -60 "$RUNNER_TEMP/boot.log"; exit 1; fi
+            if timeout 3 adb wait-for-device; then break; fi
+          done
+          if ! timeout 5 adb wait-for-device; then tail -60 "$RUNNER_TEMP/boot.log"; exit 1; fi
           adb shell getprop ro.build.version.release
           adb shell getprop ro.product.cpu.abi
           adb push "$RUNNER_TEMP/bundle.tar" /data/local/tmp/
