@@ -38,7 +38,16 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           image="system-images;android-34;default;x86_64"
           sdkmanager --install emulator "$image" </dev/null
-          avdmanager create avd --name ocrtest --package "$image" <<< no
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name ocrtest --package "$image" --device pixel \
+            --path "$ANDROID_AVD_HOME/ocrtest.avd" <<< no
+          # Some SDK manager versions write the index in the user directory
+          # even when a custom image path was supplied. Use the explicit path.
+          test -f "$ANDROID_AVD_HOME/ocrtest.avd/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s/ocrtest.avd\ntarget=android-34\n' \
+            "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/ocrtest.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx ocrtest
           accel=off
           if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=on; fi
           "$ANDROID_HOME/emulator/emulator" @ocrtest -no-window -no-audio -no-boot-anim \
