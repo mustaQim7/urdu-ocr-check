@@ -19,8 +19,17 @@ Dono mein kam score behtar hai.
 The demo runs entirely on your device. No account, API key or pip packages
 are needed. Use Python 3.9 or later.
 
-**Android and Termux** · If needed, install Python and Git with
-`pkg install python git`. Then run this in a new directory.
+**Single-file download** · Get `urdu-ocr-check.pyz` from [Releases](https://github.com/mustaQim7/urdu-ocr-check/releases/latest).
+In its folder, run `python urdu-ocr-check.pyz --demo`. No extraction is needed.
+With Python installed in Termux and access to Android Downloads already set up, try
+
+```sh
+python "$HOME/storage/downloads/urdu-ocr-check.pyz" --demo
+```
+
+**From source on Android** · If needed, install Python and Git in Termux with
+`pkg install python git`. Run the following from a directory without an existing
+`urdu-ocr-check` folder.
 
 ```sh
 git clone --depth 1 https://github.com/mustaQim7/urdu-ocr-check.git &&
@@ -41,6 +50,10 @@ python ocrcheck.py examples/reference.txt examples/prediction.txt
 python ocrcheck.py examples/reference.txt examples/prediction.txt --json
 ```
 
+Flags also work before or between the two files. Use `--` before names beginning
+with a dash. A successful run exits with status 0 even when the text contains
+errors. Invalid input exits with status 2 and sends an explanation to stderr.
+
 ## Read the result
 
 The three invented example pairs illustrate distinct problems.
@@ -55,16 +68,20 @@ The demo reports **37.50% character error rate (CER)** and **75.00% word
 error rate (WER)**. The first two lines contain one character error each.
 The empty prediction costs four more character edits. That gives six edits
 across 16 reference characters. Three of the four reference words differ.
-These illustrate the calculation. To assess a real system, use held-out data
+Line 3 is also listed in `blank_lines`, so you can find the missed line without
+printing its text. The scores describe the included examples. To assess a real system, use held-out data
 you have permission to evaluate and record the model, preprocessing, data
 split, script and normalization mode.
 
 ## Scoring rules
 
 - Supply two aligned UTF-8 files in logical reading order, reference first.
+  Use plain text without NUL bytes. CR, LF and CRLF are accepted.
   An initial UTF-8 BOM and line terminators are excluded. Preserve spaces,
-  punctuation, diacritics and all other code points. A missing line ends
-  the run with an error. An empty final prediction needs a blank line.
+  punctuation, diacritics and all other code points. Unequal line counts
+  stop the run. The reported line is where one file ends first. It cannot
+  identify which earlier line was omitted. A single missing prediction for a
+  one-line document needs one blank line, not a zero-byte file.
 - The default is raw text. Add `--nfc` for canonical Unicode normalization
   of both files. This choice is recorded in the report.
 - For each line compute Levenshtein distance with unit insert, delete and
@@ -80,9 +97,28 @@ split, script and normalization mode.
   mapped to Urdu kaf and Farsi yeh. This diagnostic never changes scores.
   Unicode format controls (category Cf) include intentional joiners. Check
   the source before deciding whether to change them.
-- Files are streamed in pairs. Each distance calculation uses a single
-  previous row of working memory and can take quadratic time. Use line crops
-  or short aligned lines for long documents.
+- Files are streamed in pairs. Equal prefixes and suffixes are skipped
+  before exact scoring with the Myers bit-vector algorithm. Use aligned
+  lines for long documents. A single very long, heavily changed line may
+  still require significant processing time and memory.
+
+## Python API
+
+From a source checkout, run Python in the project directory.
+
+```python
+from ocrcheck import evaluate
+
+report = evaluate(["کتاب", "پانی"], ["كتاب", ""])
+assert report["char_edits"] == 5
+assert report["blank_lines"] == [2]
+```
+
+`evaluate` accepts two strings or two iterables of lines. A string is a
+document. An empty string represents one blank line. For streamed input,
+supply one string per line without its line terminator. An empty list means
+zero lines. Use `nfc=True` to opt into NFC. The default mode counts Unicode
+code points, so a visible letter plus a combining mark can count as two units.
 
 ## Feedback and privacy
 

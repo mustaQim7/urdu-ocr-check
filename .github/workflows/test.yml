@@ -8,14 +8,31 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - os: ubuntu-24.04-arm
+            python: "3.14"
+          - os: windows-2025
+            python: "3.14"
+          - os: macos-15
+            python: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run tests and examples
-        run: |
-          python3 -m unittest -v
-          python3 -I ocrcheck.py --demo
-          python3 -I ocrcheck.py examples/reference.txt examples/prediction.txt --json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test source code and packaged commands
+        run: python -B -W error -m unittest -v
+      - name: Build a standalone archive
+        run: python -I build_pyz.py
+      - name: Check example files with isolated Python
+        run: python -I urdu-ocr-check.pyz examples/reference.txt examples/prediction.txt --json

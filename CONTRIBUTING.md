@@ -21,10 +21,16 @@ of personal information.
 Run from the project root with Python 3.9 or later.
 
 ```sh
-python -m unittest -v
+python -B -W error -m unittest -v
 python ocrcheck.py --demo
 python ocrcheck.py examples/reference.txt examples/prediction.txt --json
 ```
+
+To reproduce the release, run `python build_pyz.py` from a clean source
+checkout. It writes a new `urdu-ocr-check.pyz`, refuses to overwrite a file,
+and prints a SHA-256 digest. Run `python -I urdu-ocr-check.pyz --demo` to
+try it outside the source directory. The archive contains only the two
+runtime scripts and the license.
 
 Add a small regression test for a bug fix. Explain changes to scoring with
 a worked example. Keep the raw default and never silently fold characters.
