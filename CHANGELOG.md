@@ -1,5 +1,11 @@
 # Changes
 
+## 0.3.0
+
+- Add opt-in Urdu/Arabic normalization to the CLI and `evaluate()`: `--normalize-arabic-urdu` (`normalize_arabic_urdu`), `--strip-diacritics` (`strip_diacritics`), `--normalize-punctuation` (`normalize_punctuation`), and `--normalize-digits` (`normalize_digits`). Default raw scoring remains unchanged from v0.2.0.
+- Add character-level error taxonomy to text and JSON reports: exact `substitutions`, `deletions`, and `insertions` totals (`char_error_counts`), plus up to ten top mismatched character pairs (`top_char_errors`).
+- Record active normalization flags in the report's `normalization` field and expand documentation and tests for the new options and error breakdown.
+
 ## 0.2.0
 
 - Score a Python string as a document, preserving line order and intentional blank predictions.

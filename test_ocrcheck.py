@@ -85,7 +85,7 @@ class Check(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
             main(["--version"])
         self.assertEqual(exit_status.exception.code, 0)
-        self.assertTrue(output.getvalue().startswith("Urdu OCR Check "))
+        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.3.0")
 
     def test_example_files_match_demo(self):
         examples = Path(__file__).resolve().parent / "examples"

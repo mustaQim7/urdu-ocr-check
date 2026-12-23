@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from functools import lru_cache
 from itertools import chain, zip_longest
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 # For diagnostics only. Do not use these mappings to compute default error rates.
 VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
