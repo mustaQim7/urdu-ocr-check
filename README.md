@@ -10,8 +10,9 @@
 - **Fully offline, privacy-safe local evaluation** — inputs are read and scored on your device, and reports omit full input lines.
 - **Single-file `.pyz` distribution** — download `urdu-ocr-check.pyz` and run it without extraction or installation.
 - **Blank-line and variant detection** — finds missing predictions and lines that differ only by Arabic vs Urdu kaf/yeh lookalikes.
-- **Configurable normalization flags** — `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, and `--normalize-digits` (plus `--nfc`), all opt-in.
+- **Configurable normalization flags** — `--strip-kashida`, `--strip-invisible`, `--normalize-presentation-forms`, `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, and `--normalize-digits` (plus `--nfc`), all opt-in.
 - **Character-level error taxonomy** — exact totals for substitutions, deletions, and insertions, plus top mismatched character pairs.
+- **Report formats** — plain text (default), JSON, RFC4180-safe CSV, and GitHub-flavored Markdown tables for pasting into issues, PRs, or research notes.
 
 ## Quickstart
 
@@ -128,7 +129,7 @@ split, script and normalization mode.
 
 ## Compare multiple OCR engines
 
-`--compare` scores two or more prediction files against the same reference file and prints a leaderboard sorted by CER (lowest error first). `--json` and all normalization flags work in compare mode.
+`--compare` scores two or more prediction files against the same reference file and prints a leaderboard sorted by CER (lowest error first). `--json`, `--format`, and all normalization flags work in compare mode.
 
 ```sh
 python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt [ENGINE3.txt ...]
@@ -159,6 +160,41 @@ Rank  Engine filename       CER     WER  Exact Lines  Blank Lines  Char Edits
 
 The JSON report includes `engines` (ranked per-engine metrics plus `rank`, `engine`, and character error taxonomy fields), `winner`, and `ranking`. From Python, `compare(reference_lines, engines)` accepts a dict or list of `(name, prediction_lines)` pairs, applies the same normalization options as `evaluate()`, and returns the same structured data.
 
+## Report formats
+
+Use `--format text|json|csv|markdown` for single evaluations and `--compare` leaderboards. The default remains `text`, and `--json` continues to work as before.
+
+```sh
+python ocrcheck.py examples/reference.txt examples/prediction.txt --format markdown
+python ocrcheck.py examples/reference.txt examples/prediction.txt --format csv
+python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format markdown
+python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format csv
+```
+
+Markdown output is a compact GitHub-flavored table. Single-evaluation markdown has `Metric` and `Value` columns; compare markdown has the same ranked leaderboard columns as the text output:
+
+```markdown
+| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | Char Edits |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| 1 | engine_good.txt | 0.58% | 2.50% | 7 | 0 | 1 |
+| 2 | engine_medium.txt | 13.37% | 50.00% | 0 | 0 | 23 |
+| 3 | engine_poor.txt | 91.86% | 97.50% | 0 | 3 | 158 |
+```
+
+CSV output is RFC4180-safe (quoted fields as needed). Single evaluation columns:
+
+```text
+version,normalization,unicode_version,lines,exact,blank,ref_chars,ref_words,char_edits,word_edits,cer,wer,substitutions,deletions,insertions,top_char_errors
+```
+
+Compare CSV writes one row per ranked engine with columns:
+
+```text
+rank,engine,lines,cer,wer,exact,blank,ref_chars,ref_words,char_edits,word_edits,substitutions,deletions,insertions,top_char_errors
+```
+
+CER and WER cells are raw ratios (`0.375` is 37.50%); `top_char_errors` is compact JSON in a quoted cell. `--json` cannot be combined with a non-JSON `--format`. `--format json` is equivalent to `--json`.
+
 ## Scoring rules
 
 - Supply two aligned UTF-8 files in logical reading order, reference first.
@@ -182,6 +218,15 @@ The JSON report includes `engines` (ranked per-engine metrics plus `rank`, `engi
     ASCII equivalents.
   - `--normalize-digits` — map Urdu/Extended Arabic-Indic (`۰`–`۹`) and
     Arabic-Indic (`٠`–`٩`) digits to ASCII `0`–`9`.
+  - `--strip-kashida` — remove Arabic tatweel/kashida (`U+0640`).
+  - `--strip-invisible` — remove bidi controls and invisible formatting
+    characters (`U+200B`–`U+200F`, `U+202A`–`U+202E`, `U+2060`,
+    `U+2066`–`U+2069`, `U+FEFF`).
+  - `--normalize-presentation-forms` — convert Arabic Presentation Forms-A
+    (`U+FB50`–`U+FDFF`) and Forms-B (`U+FE70`–`U+FEFF`) to base Unicode using
+    standard Unicode NFKC mapping. Combine with the flags above for Nastaliq
+    OCR output that mixes presentation glyphs, kashida, diacritics, and
+    invisible bidi characters.
 - For each line compute Levenshtein distance with unit insert, delete and
   substitute costs. Sum the distances, then divide by total reference units.
   CER uses Unicode code points including spaces. WER splits on whitespace,
@@ -239,13 +284,23 @@ assert report["char_error_counts"] == {"substitutions": 1, "deletions": 4, "inse
 assert report["blank_lines"] == [2]
 
 normalized = evaluate(
-    ["کتاب، ۱۲۳"],
+    ["کتابِ، ۱۲۳"],
     ["كتاب, 123"],
     normalize_arabic_urdu=True,
     normalize_punctuation=True,
     normalize_digits=True,
 )
 assert normalized["exact"] == 1
+
+deep = evaluate(
+    ["\ufedb\u0640\u200c\ufefb"],
+    ["کلا"],
+    normalize_arabic_urdu=True,
+    strip_kashida=True,
+    strip_invisible=True,
+    normalize_presentation_forms=True,
+)
+assert deep["exact"] == 1
 ```
 
 `evaluate` accepts two strings or two iterables of lines. A string is a
@@ -253,7 +308,10 @@ document. An empty string represents one blank line. For streamed input,
 supply one string per line without its line terminator. An empty list means
 zero lines. Opt-in keyword arguments are `nfc=False`,
 `normalize_arabic_urdu=False`, `strip_diacritics=False`,
-`normalize_punctuation=False`, and `normalize_digits=False`. The default mode
+`normalize_punctuation=False`, `normalize_digits=False`,
+`strip_kashida=False`, `strip_invisible=False`, and
+`normalize_presentation_forms=False`. `compare()` accepts the same
+normalization options. The default mode
 counts Unicode code points, so a visible letter plus a combining mark can count
 as two units. The report includes `char_error_counts` (dict with
 `substitutions`, `deletions`, and `insertions`) and `top_char_errors` (up to ten

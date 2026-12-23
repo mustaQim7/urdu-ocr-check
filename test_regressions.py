@@ -1,6 +1,8 @@
 """Regression tests for real CLI input, scoring, and the public Python API."""
 import io
 import json
+import csv
+import os
 import random
 import tempfile
 import unittest
@@ -313,6 +315,208 @@ class FileTests(unittest.TestCase):
         ):
             self.call(*args, code=2)
 
+    def test_cli_deep_normalization_flags(self):
+        self.ref.write_text("کـتاب\n", encoding="utf-8")
+        self.pred.write_text("کتاب\n", encoding="utf-8")
+        raw = json.loads(self.call(self.ref, self.pred, "--json"))
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertEqual(raw["exact"], 0)
+        kashida = json.loads(self.call(self.ref, self.pred, "--json", "--strip-kashida"))
+        self.assertEqual(kashida["normalization"], "raw+strip_kashida")
+        self.assertEqual((kashida["exact"], kashida["char_edits"]), (1, 0))
+
+        self.ref.write_text("ب\u200c\u200fالف\n", encoding="utf-8")
+        self.pred.write_text("بالف\n", encoding="utf-8")
+        raw = json.loads(self.call(self.ref, self.pred, "--json"))
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertEqual(raw["exact"], 0)
+        invisible = json.loads(
+            self.call(self.ref, self.pred, "--json", "--strip-invisible")
+        )
+        self.assertEqual(invisible["normalization"], "raw+strip_invisible")
+        self.assertEqual((invisible["exact"], invisible["char_edits"]), (1, 0))
+
+        self.ref.write_text("\ufedb\ufefb\ufe8e\n", encoding="utf-8")
+        self.pred.write_text("كلاا\n", encoding="utf-8")
+        forms = json.loads(self.call(
+            self.ref, self.pred, "--json", "--normalize-presentation-forms",
+        ))
+        self.assertEqual(forms["normalization"], "raw+presentation_forms")
+        self.assertEqual((forms["exact"], forms["char_edits"]), (1, 0))
+
+        self.ref.write_text("\ufedb\u0640\u200c\ufefb\n", encoding="utf-8")
+        self.pred.write_text("کلا\n", encoding="utf-8")
+        raw = json.loads(self.call(self.ref, self.pred, "--json"))
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertGreater(raw["char_edits"], 0)
+        combined = json.loads(self.call(
+            self.ref, self.pred, "--json",
+            "--normalize-arabic-urdu", "--strip-kashida",
+            "--strip-invisible", "--normalize-presentation-forms",
+        ))
+        self.assertEqual(
+            combined["normalization"],
+            "raw+arabic_urdu+strip_kashida+strip_invisible+presentation_forms",
+        )
+        self.assertEqual((combined["exact"], combined["char_edits"]), (1, 0))
+        interleaved = json.loads(self.call(
+            self.ref, "--strip-invisible", self.pred, "--json",
+            "--normalize-presentation-forms", "--strip-kashida",
+            "--normalize-arabic-urdu",
+        ))
+        self.assertEqual(combined, interleaved)
+
+    def test_cli_format_csv_single(self):
+        self.ref.write_text("cat, dog\n", encoding="utf-8")
+        self.pred.write_text("cot, dig\n", encoding="utf-8")
+        out = self.call(self.ref, self.pred, "--format", "csv")
+        rows = list(csv.reader(io.StringIO(out)))
+        self.assertEqual(len(rows), 2)
+        report = dict(zip(rows[0], rows[1]))
+        self.assertEqual(report["version"], "0.5.0")
+        self.assertEqual(report["normalization"], "raw")
+        self.assertEqual(report["lines"], "1")
+        self.assertEqual(report["ref_chars"], "8")
+        self.assertEqual(report["char_edits"], "2")
+        self.assertEqual(report["substitutions"], "2")
+        self.assertEqual(report["deletions"], "0")
+        self.assertEqual(report["insertions"], "0")
+        self.assertEqual(report["cer"], "0.25")
+        self.assertEqual(report["wer"], "1.0")
+        top = json.loads(report["top_char_errors"])
+        self.assertEqual(len(top), 2)
+        self.assertEqual(len(rows[1]), len(rows[0]))
+        # JSON top errors contain quotes and commas, requiring RFC4180 quoting.
+        self.assertIn('"', out)
+
+    def test_cli_format_csv_compare_ranked_rows(self):
+        self.ref.write_text(
+            "کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8"
+        )
+        good = self.ref.parent / "engine, good.txt"
+        medium = self.ref.parent / "engine_medium.txt"
+        poor = self.ref.parent / "engine_poor.txt"
+        good.write_text(
+            "کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8"
+        )
+        medium.write_text(
+            "كتاب میں علم ہے\nپانی زندگی كی بنیاد ہے\n", encoding="utf-8"
+        )
+        poor.write_text("\nپانی\n", encoding="utf-8")
+        out = self.call(self.ref, "--compare", poor, medium, good, "--format", "csv")
+        rows = list(csv.reader(io.StringIO(out)))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(
+            rows[0],
+            [
+                "rank", "engine", "lines", "cer", "wer", "exact", "blank",
+                "ref_chars", "ref_words", "char_edits", "word_edits",
+                "substitutions", "deletions", "insertions", "top_char_errors",
+            ],
+        )
+        parsed = [dict(zip(rows[0], row)) for row in rows[1:]]
+        self.assertEqual([r["rank"] for r in parsed], ["1", "2", "3"])
+        self.assertEqual(
+            [r["engine"] for r in parsed],
+            ["engine, good.txt", "engine_medium.txt", "engine_poor.txt"],
+        )
+        self.assertEqual([float(r["cer"]) for r in parsed],
+                         sorted(float(r["cer"]) for r in parsed))
+        self.assertEqual(parsed[0]["char_edits"], "0")
+        self.assertEqual(parsed[0]["exact"], "2")
+        self.assertGreater(int(parsed[1]["char_edits"]), 0)
+        self.assertGreater(int(parsed[2]["char_edits"]),
+                           int(parsed[1]["char_edits"]))
+        self.assertEqual(parsed[2]["blank"], "1")
+        for entry in parsed:
+            json.loads(entry["top_char_errors"])
+        # Comma in engine filename and JSON in top errors are safely quoted.
+        self.assertIn('"engine, good.txt"', out)
+
+    def test_cli_format_markdown_single_and_compare(self):
+        self.ref.write_text("cat, dog\n", encoding="utf-8")
+        self.pred.write_text("cot, dig\n", encoding="utf-8")
+        out = self.call(self.ref, self.pred, "--format", "markdown")
+        lines = out.strip().splitlines()
+        self.assertEqual(lines[0], "| Metric | Value |")
+        self.assertEqual(lines[1], "| --- | --- |")
+        self.assertTrue(all(line.startswith("| ") and line.endswith(" |")
+                            for line in lines))
+        cells = {
+            line.split("|")[1].strip(): line.split("|")[2].strip()
+            for line in lines[2:]
+        }
+        self.assertEqual(cells["Version"], "0.5.0")
+        self.assertEqual(cells["Normalization"], "raw")
+        self.assertEqual(cells["Lines"], "1")
+        self.assertEqual(cells["CER"], "25.00%")
+        self.assertEqual(cells["WER"], "100.00%")
+        self.assertEqual(cells["Substitutions"], "2")
+        self.assertEqual(cells["Deletions"], "0")
+        self.assertEqual(cells["Insertions"], "0")
+        self.assertIn("'a'->'o' (1)", cells["Top char errors"])
+
+        self.ref.write_text(
+            "کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8"
+        )
+        good = self.ref.parent / "engine_good.txt"
+        medium = self.ref.parent / "engine_medium.txt"
+        poor = self.ref.parent / "engine_poor.txt"
+        good.write_text(
+            "کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8"
+        )
+        medium.write_text(
+            "كتاب میں علم ہے\nپانی زندگی كی بنیاد ہے\n", encoding="utf-8"
+        )
+        poor.write_text("\nپانی\n", encoding="utf-8")
+        out = self.call(self.ref, "--compare", poor, medium, good,
+                        "--format", "markdown")
+        lines = out.strip().splitlines()
+        self.assertEqual(
+            lines[0],
+            "| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | Char Edits |",
+        )
+        self.assertTrue(all(line.startswith("| ") and line.endswith(" |")
+                            for line in lines))
+        table = [
+            [cell.strip() for cell in line.strip("|").split("|")]
+            for line in lines[2:]
+        ]
+        self.assertEqual([row[0] for row in table], ["1", "2", "3"])
+        self.assertEqual(
+            [row[1] for row in table],
+            ["engine_good.txt", "engine_medium.txt", "engine_poor.txt"],
+        )
+        self.assertEqual(table[0][4:], ["2", "0", "0"])
+        self.assertGreater(int(table[1][6]), 0)
+        self.assertGreater(int(table[2][6]), int(table[1][6]))
+        if os.name != "nt":
+            pipe = self.ref.parent / "engine|pipe.txt"
+            pipe.write_text(
+                "کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8"
+            )
+            out = self.call(self.ref, "--compare", pipe, poor, good,
+                            "--format", "markdown")
+            self.assertIn("engine\\|pipe.txt", out)
+
+    def test_cli_format_json_and_conflicts(self):
+        self.ref.write_text("کتاب\n", encoding="utf-8")
+        self.pred.write_text("كتاب\n", encoding="utf-8")
+        json_flag = json.loads(self.call(self.ref, self.pred, "--json"))
+        explicit = json.loads(self.call(self.ref, self.pred, "--format", "json"))
+        self.assertEqual(json_flag, explicit)
+        both = json.loads(self.call(
+            self.ref, self.pred, "--json", "--format", "json"
+        ))
+        self.assertEqual(json_flag, both)
+        self.call(self.ref, self.pred, "--json", "--format", "csv", code=2)
+        self.call(self.ref, self.pred, "--json", "--format", "markdown", code=2)
+        self.call(self.ref, self.pred, "--format", "xml", code=2)
+        self.call("--generate-benchmark", self.ref.parent / "unused",
+                  "--format", "csv", code=2)
+        self.call("--generate-benchmark", self.ref.parent / "unused",
+                  "--format", "markdown", code=2)
+
     def test_help_is_safe_with_non_ascii_program_path(self):
         from unittest.mock import patch
         with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
@@ -322,6 +526,8 @@ class FileTests(unittest.TestCase):
             self.assertIn("urdu-ocr-check", help_text)
             for flag in ("--normalize-arabic-urdu", "--strip-diacritics",
                          "--normalize-punctuation", "--normalize-digits",
+                         "--strip-kashida", "--strip-invisible",
+                         "--normalize-presentation-forms", "--format",
                          "--compare", "--generate-benchmark"):
                 self.assertIn(flag, help_text)
             help_text.encode("cp1252")

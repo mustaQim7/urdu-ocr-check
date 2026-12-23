@@ -85,7 +85,7 @@ class Check(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
             main(["--version"])
         self.assertEqual(exit_status.exception.code, 0)
-        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.4.0")
+        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.5.0")
 
     def test_example_files_match_demo(self):
         examples = Path(__file__).resolve().parent / "examples"
@@ -177,6 +177,83 @@ class Check(unittest.TestCase):
         self.assertEqual(result["normalization"],
                          "raw+arabic_urdu+strip_diacritics+punctuation+digits")
         self.assertEqual((result["exact"], result["char_edits"]), (1, 0))
+
+    def test_strip_kashida_flag(self):
+        raw = evaluate(["کـتاب"], ["کتاب"])
+        self.assertEqual((raw["exact"], raw["char_edits"]), (0, 1))
+        stripped = evaluate(["کـتاب"], ["کتاب"], strip_kashida=True)
+        self.assertEqual(stripped["normalization"], "raw+strip_kashida")
+        self.assertEqual((stripped["exact"], stripped["char_edits"]), (1, 0))
+
+    def test_strip_invisible_flag(self):
+        chars = "".join(chr(cp) for cp in (
+            0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
+            0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+            0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF,
+        ))
+        raw = evaluate(["ب" + chars + "الف"], ["بالف"])
+        self.assertEqual(raw["exact"], 0)
+        self.assertEqual(raw["char_edits"], len(chars))
+        clean = evaluate(["ب" + chars + "الف"], ["بالف"], strip_invisible=True)
+        self.assertEqual(clean["normalization"], "raw+strip_invisible")
+        self.assertEqual((clean["exact"], clean["char_edits"]), (1, 0))
+        # Only the specified invisible characters are removed.
+        other = evaluate(["ب\u061c"], ["ب"], strip_invisible=True)
+        self.assertEqual(other["char_edits"], 1)
+        self.assertEqual(other["normalization"], "raw+strip_invisible")
+
+    def test_normalize_presentation_forms_flag(self):
+        ref = ["\ufdf2 \ufedb\ufefb\ufe8e"]
+        pred = ["الله كلاا"]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["exact"], 0)
+        self.assertGreater(raw["char_edits"], 0)
+        result = evaluate(ref, pred, normalize_presentation_forms=True)
+        self.assertEqual(result["normalization"], "raw+presentation_forms")
+        self.assertEqual((result["exact"], result["char_edits"]), (1, 0))
+        arabic = evaluate(
+            ["\ufedb\ufefb\ufe8e"], ["کلاا"],
+            normalize_presentation_forms=True, normalize_arabic_urdu=True,
+        )
+        self.assertEqual(arabic["normalization"],
+                         "raw+arabic_urdu+presentation_forms")
+        self.assertEqual((arabic["exact"], arabic["char_edits"]), (1, 0))
+
+    def test_new_normalization_flags_combine_and_defaults_unchanged(self):
+        ref = ["\ufedb\u0640\u200c\ufefb"]
+        pred = ["کلا"]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertGreater(raw["char_edits"], 0)
+        result = evaluate(
+            ref, pred,
+            normalize_arabic_urdu=True, strip_kashida=True,
+            strip_invisible=True, normalize_presentation_forms=True,
+        )
+        self.assertEqual(
+            result["normalization"],
+            "raw+arabic_urdu+strip_kashida+strip_invisible+presentation_forms",
+        )
+        self.assertEqual((result["exact"], result["char_edits"]), (1, 0))
+
+    def test_compare_forwards_new_normalization_flags(self):
+        ref = ["\ufedb\u0640\u200c\ufefb"]
+        engines = {"clean": ["کلا"], "dirty": ["کبا"]}
+        raw = compare(ref, engines)
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertGreater(raw["engines"][0]["char_edits"], 0)
+        normalized = compare(
+            ref, engines,
+            normalize_arabic_urdu=True, strip_kashida=True,
+            strip_invisible=True, normalize_presentation_forms=True,
+        )
+        self.assertEqual(
+            normalized["normalization"],
+            "raw+arabic_urdu+strip_kashida+strip_invisible+presentation_forms",
+        )
+        self.assertEqual(normalized["ranking"], ["clean", "dirty"])
+        self.assertEqual(normalized["engines"][0]["cer"], 0)
+        self.assertGreater(normalized["engines"][1]["char_edits"], 0)
 
     def test_character_error_taxonomy(self):
         substitution = evaluate(["abc"], ["axc"])

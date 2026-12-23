@@ -1,5 +1,6 @@
 """Offline OCR evaluation on aligned lines of UTF-8 text."""
 import argparse
+import csv
 import io
 import json
 import sys
@@ -11,7 +12,7 @@ from functools import lru_cache
 from itertools import chain, zip_longest
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 # For diagnostics only. Do not use these mappings to compute default error rates.
 VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
@@ -48,6 +49,32 @@ DIGITS_MAP = str.maketrans({
     **{ord("\u06f0") + i: str(i) for i in range(10)},  # Urdu/Persian digits
     **{ord("\u0660") + i: str(i) for i in range(10)},  # Arabic-Indic digits
 })
+KASHIDA_MAP = str.maketrans({
+    "\u0640": None,  # Arabic tatweel / kashida
+})
+INVISIBLE_MAP = str.maketrans({
+    cp: None
+    for cp in (
+        0x200B, 0x200C, 0x200D, 0x200E, 0x200F,
+        0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+        0x2060, 0x2066, 0x2067, 0x2068, 0x2069,
+        0xFEFF,
+    )
+})
+
+
+def _build_presentation_map():
+    mapping = {}
+    for start, stop in ((0xFB50, 0xFDFF), (0xFE70, 0xFEFF)):
+        for cp in range(start, stop + 1):
+            char = chr(cp)
+            normalized = ud.normalize("NFKC", char)
+            if normalized != char:
+                mapping[char] = normalized
+    return str.maketrans(mapping)
+
+
+PRESENTATION_MAP = _build_presentation_map()
 DEMO = (["کتاب", "میرا نام", "پانی"], ["كتاب", "میرا کام", ""])
 LIMIT = 10
 _DP_CELL_LIMIT = 4096
@@ -187,9 +214,18 @@ def _normalize_text(
     strip_diacritics=False,
     normalize_punctuation=False,
     normalize_digits=False,
+    strip_kashida=False,
+    strip_invisible=False,
+    normalize_presentation_forms=False,
 ):
+    if normalize_presentation_forms:
+        text = text.translate(PRESENTATION_MAP)
     if nfc:
         text = ud.normalize("NFC", text)
+    if strip_kashida:
+        text = text.translate(KASHIDA_MAP)
+    if strip_invisible:
+        text = text.translate(INVISIBLE_MAP)
     if strip_diacritics:
         text = text.translate(DIACRITICS_MAP)
     if normalize_arabic_urdu:
@@ -208,6 +244,9 @@ def _normalization_mode(
     strip_diacritics=False,
     normalize_punctuation=False,
     normalize_digits=False,
+    strip_kashida=False,
+    strip_invisible=False,
+    normalize_presentation_forms=False,
 ):
     base = "NFC" if nfc else "raw"
     extras = []
@@ -219,6 +258,12 @@ def _normalization_mode(
         extras.append("punctuation")
     if normalize_digits:
         extras.append("digits")
+    if strip_kashida:
+        extras.append("strip_kashida")
+    if strip_invisible:
+        extras.append("strip_invisible")
+    if normalize_presentation_forms:
+        extras.append("presentation_forms")
     return "+".join([base, *extras])
 
 
@@ -321,6 +366,9 @@ def evaluate(
     strip_diacritics=False,
     normalize_punctuation=False,
     normalize_digits=False,
+    strip_kashida=False,
+    strip_invisible=False,
+    normalize_presentation_forms=False,
 ):
     """Score two text strings or iterables of lines without line terminators."""
     chars = words = ce = we = exact = blank = count = 0
@@ -333,6 +381,9 @@ def evaluate(
         "strip_diacritics": strip_diacritics,
         "normalize_punctuation": normalize_punctuation,
         "normalize_digits": normalize_digits,
+        "strip_kashida": strip_kashida,
+        "strip_invisible": strip_invisible,
+        "normalize_presentation_forms": normalize_presentation_forms,
     }
     any_norm = any(norm_opts.values())
     missing = object()
@@ -415,6 +466,9 @@ def compare(
     strip_diacritics=False,
     normalize_punctuation=False,
     normalize_digits=False,
+    strip_kashida=False,
+    strip_invisible=False,
+    normalize_presentation_forms=False,
 ):
     """Rank multiple OCR engines against one reference by ascending CER."""
     if isinstance(engines, Mapping):
@@ -447,6 +501,9 @@ def compare(
         "strip_diacritics": strip_diacritics,
         "normalize_punctuation": normalize_punctuation,
         "normalize_digits": normalize_digits,
+        "strip_kashida": strip_kashida,
+        "strip_invisible": strip_invisible,
+        "normalize_presentation_forms": normalize_presentation_forms,
     }
     entries = []
     for name, prediction in items:
@@ -540,6 +597,105 @@ def percentage(value):
     return "n/a" if value is None else f"{value:.2%}"
 
 
+def _top_char_errors_text(items):
+    return ", ".join(
+        f"{_format_char(item['ref'])}->{_format_char(item['pred'])} ({item['count']})"
+        for item in items
+    )
+
+
+def _print_compare_csv(report):
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow([
+        "rank", "engine", "lines", "cer", "wer", "exact", "blank",
+        "ref_chars", "ref_words", "char_edits", "word_edits",
+        "substitutions", "deletions", "insertions", "top_char_errors",
+    ])
+    for engine in report["engines"]:
+        counts = engine["char_error_counts"]
+        writer.writerow([
+            engine["rank"], engine["engine"], engine["lines"],
+            engine["cer"], engine["wer"], engine["exact"], engine["blank"],
+            engine["ref_chars"], engine["ref_words"],
+            engine["char_edits"], engine["word_edits"],
+            counts["substitutions"], counts["deletions"], counts["insertions"],
+            json.dumps(engine["top_char_errors"], ensure_ascii=True,
+                       separators=(",", ":")),
+        ])
+    sys.stdout.write(buffer.getvalue())
+
+
+def _print_report_csv(report):
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    counts = report["char_error_counts"]
+    writer.writerow([
+        "version", "normalization", "unicode_version", "lines", "exact", "blank",
+        "ref_chars", "ref_words", "char_edits", "word_edits", "cer", "wer",
+        "substitutions", "deletions", "insertions", "top_char_errors",
+    ])
+    writer.writerow([
+        report["version"], report["normalization"], report["unicode_version"],
+        report["lines"], report["exact"], report["blank"],
+        report["ref_chars"], report["ref_words"],
+        report["char_edits"], report["word_edits"], report["cer"], report["wer"],
+        counts["substitutions"], counts["deletions"], counts["insertions"],
+        json.dumps(report["top_char_errors"], ensure_ascii=True,
+                   separators=(",", ":")),
+    ])
+    sys.stdout.write(buffer.getvalue())
+
+
+def _markdown_cell(value):
+    return (
+        str(value).replace("\\", "\\\\").replace("|", "\\|")
+        .replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
+    )
+
+
+def _print_report_markdown(report):
+    counts = report["char_error_counts"]
+    rows = (
+        ("Version", report["version"]),
+        ("Normalization", report["normalization"]),
+        ("Unicode version", report["unicode_version"]),
+        ("Lines", report["lines"]),
+        ("Exact lines", report["exact"]),
+        ("Blank lines", report["blank"]),
+        ("Reference chars", report["ref_chars"]),
+        ("Reference words", report["ref_words"]),
+        ("Char edits", report["char_edits"]),
+        ("Word edits", report["word_edits"]),
+        ("CER", percentage(report["cer"])),
+        ("WER", percentage(report["wer"])),
+        ("Substitutions", counts["substitutions"]),
+        ("Deletions", counts["deletions"]),
+        ("Insertions", counts["insertions"]),
+        ("Top char errors", _top_char_errors_text(report["top_char_errors"]) or "none"),
+    )
+    print("| Metric | Value |")
+    print("| --- | --- |")
+    for label, value in rows:
+        print(f"| {_markdown_cell(label)} | {_markdown_cell(value)} |")
+
+
+def _print_compare_markdown(report):
+    headers = (
+        "Rank", "Engine filename", "CER", "WER",
+        "Exact Lines", "Blank Lines", "Char Edits",
+    )
+    print("| " + " | ".join(headers) + " |")
+    print("| ---: | :--- | ---: | ---: | ---: | ---: | ---: |")
+    for engine in report["engines"]:
+        cells = (
+            engine["rank"], engine["engine"], percentage(engine["cer"]),
+            percentage(engine["wer"]), engine["exact"], engine["blank"],
+            engine["char_edits"],
+        )
+        print("| " + " | ".join(_markdown_cell(cell) for cell in cells) + " |")
+
+
 def _print_leaderboard(report):
     headers = (
         "Rank", "Engine filename", "CER", "WER",
@@ -601,6 +757,22 @@ def main(argv=None):
         "--normalize-digits", action="store_true",
         help="Map Urdu/Arabic digits (U+06F0-U+06F9, U+0660-U+0669) to ASCII 0-9",
     )
+    parser.add_argument(
+        "--strip-kashida", action="store_true",
+        help="Remove Arabic tatweel/kashida (U+0640)",
+    )
+    parser.add_argument(
+        "--strip-invisible", action="store_true",
+        help="Remove bidi controls and invisible formatting characters",
+    )
+    parser.add_argument(
+        "--normalize-presentation-forms", action="store_true",
+        help="Convert Arabic Presentation Forms-A/B to base Unicode via NFKC",
+    )
+    parser.add_argument(
+        "--format", choices=("text", "json", "csv", "markdown"), default=None,
+        help="Report format: text, json, csv, or markdown (default: text)",
+    )
     parser.add_argument("--json", action="store_true", help="Return JSON with rates as ratios")
     argv = list(sys.argv[1:] if argv is None else argv)
     # Keep everything after -- literal, including a filename such as --demo.
@@ -614,14 +786,19 @@ def main(argv=None):
     if unknown:
         parser.error("Unknown option. See --help. Put -- before filenames starting with a dash.")
     args.files.extend(remaining)
+    if args.json and args.format not in (None, "json"):
+        parser.error("--json cannot be combined with --format " + args.format)
+    output_format = args.format or ("json" if args.json else "text")
     if args.generate_benchmark is not None:
         if args.demo or args.compare or args.files:
             parser.error("--generate-benchmark cannot be combined with files, --demo, or --compare")
+        if output_format not in ("text", "json"):
+            parser.error("--generate-benchmark supports only text or JSON output")
         try:
             written = generate_benchmark(args.generate_benchmark)
         except ValueError as error:
             parser.error(str(error))
-        if args.json:
+        if output_format == "json":
             print(json.dumps(
                 {"version": __version__, "mode": "generate-benchmark", "files": written},
                 ensure_ascii=True, allow_nan=False,
@@ -639,6 +816,9 @@ def main(argv=None):
         "strip_diacritics": args.strip_diacritics,
         "normalize_punctuation": args.normalize_punctuation,
         "normalize_digits": args.normalize_digits,
+        "strip_kashida": args.strip_kashida,
+        "strip_invisible": args.strip_invisible,
+        "normalize_presentation_forms": args.normalize_presentation_forms,
     }
     if args.compare:
         if args.demo:
@@ -659,8 +839,12 @@ def main(argv=None):
                 report = compare(ref, engines, **norm_kwargs)
         except (TypeError, ValueError) as error:
             parser.error(str(error))
-        if args.json:
+        if output_format == "json":
             print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+        elif output_format == "csv":
+            _print_compare_csv(report)
+        elif output_format == "markdown":
+            _print_compare_markdown(report)
         else:
             _print_leaderboard(report)
         return
@@ -679,8 +863,14 @@ def main(argv=None):
             "Use --demo, --compare, --generate-benchmark DIR, "
             "or give two files in order (reference, prediction)."
         )
-    if args.json:
+    if output_format == "json":
         print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+        return
+    if output_format == "csv":
+        _print_report_csv(report)
+        return
+    if output_format == "markdown":
+        _print_report_markdown(report)
         return
     if args.demo:
         print("Demo | invented text pairs")
@@ -694,11 +884,7 @@ def main(argv=None):
         f"Deletions {counts['deletions']} | Insertions {counts['insertions']}"
     )
     if r["top_char_errors"]:
-        items = [
-            f"{_format_char(item['ref'])}->{_format_char(item['pred'])} ({item['count']})"
-            for item in r["top_char_errors"]
-        ]
-        print(f"Top char errors (top {LIMIT}) {', '.join(items)}")
+        print(f"Top char errors (top {LIMIT}) {_top_char_errors_text(r['top_char_errors'])}")
     for key, label in (("mismatch_lines", "Mismatches"), ("blank_lines", "Blank predictions"),
                        ("variant_lines", "Kaf/yeh variants only"),
                        ("format_control_lines", "Unicode format controls")):

@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.0 (2026-12-24)
+
+- Add opt-in deep Urdu normalization flags `--strip-kashida` (`strip_kashida`), `--strip-invisible` (`strip_invisible`), and `--normalize-presentation-forms` (`normalize_presentation_forms`) to the CLI, `evaluate()`, and `compare()`. Default raw scoring remains identical to v0.4.0.
+- Add `--format text|json|csv|markdown` for single evaluations and `--compare` leaderboards. Text remains the default and `--json` continues to work; CSV uses RFC4180-safe quoting with summary metrics, error breakdown, and ranked engine rows, while Markdown emits compact GitHub-flavored tables.
+
 ## 0.4.0 (2026-12-24)
 
 - Add `--compare` and `compare(reference_lines, engines)` for ranked multi-engine comparison against one reference, with a CER-sorted text leaderboard and structured JSON report containing per-engine metrics, `winner`, and `ranking`. `--json` and all normalization flags work in compare mode.
