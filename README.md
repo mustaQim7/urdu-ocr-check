@@ -1,4 +1,55 @@
-# Urdu OCR Check
+# urdu-ocr-check — Offline Urdu OCR Evaluation (CER, WER, Variants & Error Taxonomy)
+
+**Urdu OCR evaluation** for **Nastaliq / Arabic script**: measure **Character Error Rate (CER)**, **Word Error Rate (WER)**, **Arabic vs Urdu kaf/yeh variants**, blank predictions, and character-level errors. **Offline, zero-dependency**, runs on **Python 3.9+** with the standard library only — no pip install or API keys — and ships as a **single-file `.pyz`**.
+
+## Why urdu-ocr-check?
+
+- **Zero external dependencies** — Python standard library only; no pip install or API keys.
+- **Fully offline, privacy-safe local evaluation** — inputs are read and scored on your device, and reports omit full input lines.
+- **Single-file `.pyz` distribution** — download `urdu-ocr-check.pyz` and run it without extraction or installation.
+- **Blank-line and variant detection** — finds missing predictions and lines that differ only by Arabic vs Urdu kaf/yeh lookalikes.
+- **Configurable normalization flags** — `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, and `--normalize-digits` (plus `--nfc`), all opt-in.
+- **Character-level error taxonomy** — exact totals for substitutions, deletions, and insertions, plus top mismatched character pairs.
+
+## Quickstart
+
+Run the offline demo or compare aligned UTF-8 files (reference first, prediction second). Replace `ocrcheck.py` with `urdu-ocr-check.pyz` when using the single-file download.
+
+```sh
+python ocrcheck.py --demo
+python ocrcheck.py examples/reference.txt examples/prediction.txt \
+  --normalize-arabic-urdu --strip-diacritics \
+  --normalize-punctuation --normalize-digits
+python ocrcheck.py examples/reference.txt examples/prediction.txt --json
+```
+
+Short sample report output from the normalized comparison:
+
+```text
+Mode raw+arabic_urdu+strip_diacritics+punctuation+digits | Lines 3 | Exact 1 | Blank 1
+CER 31.25% (5/16)
+WER 50.00% (2/4)
+Char errors | Substitutions 1 | Deletions 4 | Insertions 0
+Top char errors (top 10) U+0627-><empty> (1), U+0646-><empty> (1), U+067E-><empty> (1), U+06CC-><empty> (1), U+0646->U+06A9 (1)
+```
+
+Python API:
+
+```python
+from ocrcheck import evaluate
+
+report = evaluate(
+    ["کتاب، ۱۲۳"],
+    ["كتاب, 123"],
+    normalize_arabic_urdu=True,
+    normalize_punctuation=True,
+    normalize_digits=True,
+)
+assert report["exact"] == 1
+assert report["char_error_counts"] == {
+    "substitutions": 0, "deletions": 0, "insertions": 0
+}
+```
 
 **ک or ك?** Two letters can look almost identical and still change the score.
 
