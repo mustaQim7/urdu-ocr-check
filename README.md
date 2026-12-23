@@ -126,6 +126,39 @@ printing its text. The scores describe the included examples. To assess a real s
 you have permission to evaluate and record the model, preprocessing, data
 split, script and normalization mode.
 
+## Compare multiple OCR engines
+
+`--compare` scores two or more prediction files against the same reference file and prints a leaderboard sorted by CER (lowest error first). `--json` and all normalization flags work in compare mode.
+
+```sh
+python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt [ENGINE3.txt ...]
+python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt \
+  --normalize-arabic-urdu --strip-diacritics --json
+```
+
+Generate a deterministic synthetic benchmark (no randomness) to try compare mode offline. `--generate-benchmark DIR` writes `reference.txt`, `predictions/engine_good.txt`, `predictions/engine_medium.txt` (with Arabic kaf/yeh variants and diacritics), and `predictions/engine_poor.txt` (heavy errors and blank lines). Existing benchmark files are not overwritten.
+
+```sh
+python ocrcheck.py --generate-benchmark benchmark
+python ocrcheck.py benchmark/reference.txt --compare \
+  benchmark/predictions/engine_good.txt \
+  benchmark/predictions/engine_medium.txt \
+  benchmark/predictions/engine_poor.txt
+```
+
+Sample leaderboard from the generated benchmark:
+
+```text
+Comparison | Mode raw | Lines 8
+Rank  Engine filename       CER     WER  Exact Lines  Blank Lines  Char Edits
+----  -----------------  ------  ------  -----------  -----------  ----------
+   1  engine_good.txt     0.58%   2.50%            7            0           1
+   2  engine_medium.txt  13.37%  50.00%            0            0          23
+   3  engine_poor.txt    91.86%  97.50%            0            3         158
+```
+
+The JSON report includes `engines` (ranked per-engine metrics plus `rank`, `engine`, and character error taxonomy fields), `winner`, and `ranking`. From Python, `compare(reference_lines, engines)` accepts a dict or list of `(name, prediction_lines)` pairs, applies the same normalization options as `evaluate()`, and returns the same structured data.
+
 ## Scoring rules
 
 - Supply two aligned UTF-8 files in logical reading order, reference first.

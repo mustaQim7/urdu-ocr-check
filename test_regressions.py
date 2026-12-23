@@ -206,6 +206,113 @@ class FileTests(unittest.TestCase):
         self.assertEqual(report["char_error_counts"],
                          {"substitutions": 1, "deletions": 4, "insertions": 0})
 
+    def test_cli_compare_text_and_json_leaderboard(self):
+        self.ref.write_text("کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8")
+        good = self.ref.parent / "engine_good.txt"
+        medium = self.ref.parent / "engine_medium.txt"
+        poor = self.ref.parent / "engine_poor.txt"
+        good.write_text("کتاب میں علم ہے\nپانی زندگی کی بنیاد ہے\n", encoding="utf-8")
+        medium.write_text("كتاب میں علم ہے\nپانی زندگی كی بنیاد ہے\n", encoding="utf-8")
+        poor.write_text("\nپانی\n", encoding="utf-8")
+        out = self.call(self.ref, "--compare", poor, medium, good)
+        self.assertIn("Comparison | Mode raw | Lines 2", out)
+        for heading in ("Rank", "Engine", "CER", "WER", "Exact Lines", "Blank Lines", "Char Edits"):
+            self.assertIn(heading, out)
+        rows = [line for line in out.splitlines()
+                if any(name in line for name in ("engine_good.txt", "engine_medium.txt", "engine_poor.txt"))]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([row.strip().split()[0] for row in rows], ["1", "2", "3"])
+        self.assertIn("engine_good.txt", rows[0])
+        self.assertIn("engine_medium.txt", rows[1])
+        self.assertIn("engine_poor.txt", rows[2])
+        report = json.loads(self.call("--json", "--compare", self.ref, poor, medium, good))
+        self.assertEqual(report["mode"], "compare")
+        self.assertEqual(report["winner"], "engine_good.txt")
+        self.assertEqual(report["ranking"], ["engine_good.txt", "engine_medium.txt", "engine_poor.txt"])
+        self.assertEqual([e["rank"] for e in report["engines"]], [1, 2, 3])
+        self.assertEqual([e["cer"] for e in report["engines"]],
+                         sorted(e["cer"] for e in report["engines"]))
+        self.assertEqual(report["engines"][0]["char_edits"], 0)
+        self.assertGreater(report["engines"][1]["char_edits"], 0)
+        self.assertGreater(report["engines"][2]["char_edits"], report["engines"][1]["char_edits"])
+        self.assertEqual(report["engines"][2]["blank"], 1)
+
+    def test_cli_compare_normalization_flags_and_interleaving(self):
+        self.ref.write_text("کتابِ، ۱۲۳؟\n", encoding="utf-8")
+        normalized = self.ref.parent / "engine_normalized.txt"
+        exact = self.ref.parent / "engine_exact.txt"
+        normalized.write_text("كتاب, 123?\n", encoding="utf-8")
+        exact.write_text("کتابِ، ۱۲۳؟\n", encoding="utf-8")
+        raw = json.loads(self.call("--compare", self.ref, normalized, exact, "--json"))
+        self.assertEqual(raw["engines"][0]["engine"], "engine_exact.txt")
+        self.assertGreater(raw["engines"][1]["char_edits"], 0)
+        report = json.loads(self.call(
+            self.ref, "--compare", normalized, exact, "--json",
+            "--normalize-arabic-urdu", "--strip-diacritics",
+            "--normalize-punctuation", "--normalize-digits",
+        ))
+        self.assertEqual(report["normalization"],
+                         "raw+arabic_urdu+strip_diacritics+punctuation+digits")
+        self.assertTrue(all(e["cer"] == 0 for e in report["engines"]))
+        interleaved = json.loads(self.call(
+            self.ref, "--compare", normalized, "--json", "--strip-diacritics",
+            exact, "--normalize-arabic-urdu", "--normalize-punctuation",
+            "--normalize-digits",
+        ))
+        self.assertEqual(report, interleaved)
+
+    def test_generate_benchmark_is_deterministic_and_compares(self):
+        folder1 = self.ref.parent / "bench one"
+        folder2 = self.ref.parent / "bench two"
+        out = self.call("--generate-benchmark", folder1)
+        self.assertIn("Benchmark generated", out)
+        self.assertIn("reference.txt", out)
+        self.assertIn("predictions/engine_good.txt", out)
+        self.call("--generate-benchmark", folder2)
+        names = (
+            "reference.txt",
+            "predictions/engine_good.txt",
+            "predictions/engine_medium.txt",
+            "predictions/engine_poor.txt",
+        )
+        for name in names:
+            first, second = folder1 / name, folder2 / name
+            self.assertTrue(first.is_file())
+            self.assertTrue(second.is_file())
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+        ref = folder1 / "reference.txt"
+        good = folder1 / "predictions/engine_good.txt"
+        medium = folder1 / "predictions/engine_medium.txt"
+        poor = folder1 / "predictions/engine_poor.txt"
+        report = json.loads(self.call(ref, "--compare", poor, medium, good, "--json"))
+        self.assertEqual(report["ranking"], ["engine_good.txt", "engine_medium.txt", "engine_poor.txt"])
+        self.assertEqual(report["winner"], "engine_good.txt")
+        good_entry, medium_entry, poor_entry = report["engines"]
+        self.assertLess(good_entry["cer"], medium_entry["cer"])
+        self.assertLess(medium_entry["cer"], poor_entry["cer"])
+        self.assertGreater(poor_entry["blank"], 0)
+        normalized = json.loads(self.call(
+            ref, "--compare", good, medium, poor, "--json",
+            "--normalize-arabic-urdu", "--strip-diacritics",
+        ))
+        self.assertEqual(normalized["ranking"], report["ranking"])
+        self.assertLess(normalized["engines"][1]["char_edits"], medium_entry["char_edits"])
+        out = self.call(ref, "--compare", poor, good, medium)
+        self.assertIn("engine_good.txt", out)
+        self.assertIn("Exact Lines", out)
+        error = self.call("--generate-benchmark", folder1, code=2)
+        self.assertIn("already exists", error)
+
+    def test_compare_and_generate_bad_arguments(self):
+        for args in (
+            ("--compare", self.ref, self.pred),
+            (self.ref, "--compare"),
+            ("--generate-benchmark", self.ref.parent / "unused", "--demo"),
+            ("--generate-benchmark", self.ref.parent / "unused", self.ref),
+            ("--generate-benchmark", self.ref.parent / "unused", "--compare"),
+        ):
+            self.call(*args, code=2)
+
     def test_help_is_safe_with_non_ascii_program_path(self):
         from unittest.mock import patch
         with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
@@ -214,6 +321,7 @@ class FileTests(unittest.TestCase):
             self.assertNotIn("آزمائش", help_text)
             self.assertIn("urdu-ocr-check", help_text)
             for flag in ("--normalize-arabic-urdu", "--strip-diacritics",
-                         "--normalize-punctuation", "--normalize-digits"):
+                         "--normalize-punctuation", "--normalize-digits",
+                         "--compare", "--generate-benchmark"):
                 self.assertIn(flag, help_text)
             help_text.encode("cp1252")
