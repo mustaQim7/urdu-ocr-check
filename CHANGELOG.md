@@ -1,5 +1,10 @@
 # Changes
 
+## 0.4.0 (2026-12-24)
+
+- Add `--compare` and `compare(reference_lines, engines)` for ranked multi-engine comparison against one reference, with a CER-sorted text leaderboard and structured JSON report containing per-engine metrics, `winner`, and `ranking`. `--json` and all normalization flags work in compare mode.
+- Add `--generate-benchmark DIR` to write a deterministic frozen Urdu/Arabic-script benchmark with good, medium (Arabic variants and diacritics), and poor (heavy errors and blank lines) prediction files.
+
 ## 0.3.0
 
 - Add opt-in Urdu/Arabic normalization to the CLI and `evaluate()`: `--normalize-arabic-urdu` (`normalize_arabic_urdu`), `--strip-diacritics` (`strip_diacritics`), `--normalize-punctuation` (`normalize_punctuation`), and `--normalize-digits` (`normalize_digits`). Default raw scoring remains unchanged from v0.2.0.

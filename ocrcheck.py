@@ -5,11 +5,13 @@ import json
 import sys
 import unicodedata as ud
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from contextlib import ExitStack
 from functools import lru_cache
 from itertools import chain, zip_longest
+from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # For diagnostics only. Do not use these mappings to compute default error rates.
 VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
@@ -49,6 +51,53 @@ DIGITS_MAP = str.maketrans({
 DEMO = (["کتاب", "میرا نام", "پانی"], ["كتاب", "میرا کام", ""])
 LIMIT = 10
 _DP_CELL_LIMIT = 4096
+
+BENCHMARK_REFERENCE = (
+    "کتاب میں علم ہے",
+    "پانی زندگی کی بنیاد ہے",
+    "یہ ایک سادہ جملہ ہے",
+    "ہم روز صبح مطالعہ کرتے ہیں",
+    "اسکول میں بچے پڑھتے ہیں",
+    "دوستی ایک قیمتی تحفہ ہے",
+    "سورج مشرق سے نکلتا ہے",
+    "محنت کامیابی کی کنجی ہے",
+)
+BENCHMARK_GOOD = (
+    "کتاب میں علم ہے",
+    "پانی زندگی کی بنیاد ہے",
+    "یہ ایک سادہ جملہ ہے",
+    "ہم روز صبح مطالعہ کرتے ھیں",
+    "اسکول میں بچے پڑھتے ہیں",
+    "دوستی ایک قیمتی تحفہ ہے",
+    "سورج مشرق سے نکلتا ہے",
+    "محنت کامیابی کی کنجی ہے",
+)
+BENCHMARK_MEDIUM = (
+    "كتاب میں عِلم هے",
+    "پانی زندگى كی بنیاد هے",
+    "یہ ایك سادہ جمل ہے",
+    "ہم روز صبح مطالعہ كرتے ہيں",
+    "اسكول میں بچے پڑھتے هيں",
+    "دوستی ایك قیمتی تحفہ هَے",
+    "سورج مشرق سے نكلتا هے",
+    "محنت كامیاب كی كنجی هے",
+)
+BENCHMARK_POOR = (
+    "کباب",
+    "",
+    "غلط جملہ",
+    "سال",
+    "",
+    "دوست",
+    "",
+    "غلط",
+)
+BENCHMARK_NAMES = (
+    "reference.txt",
+    "predictions/engine_good.txt",
+    "predictions/engine_medium.txt",
+    "predictions/engine_poor.txt",
+)
 
 
 def distance(a, b):
@@ -357,6 +406,126 @@ def evaluate(
     }
 
 
+def compare(
+    reference_lines,
+    engines,
+    *,
+    nfc=False,
+    normalize_arabic_urdu=False,
+    strip_diacritics=False,
+    normalize_punctuation=False,
+    normalize_digits=False,
+):
+    """Rank multiple OCR engines against one reference by ascending CER."""
+    if isinstance(engines, Mapping):
+        items = list(engines.items())
+    else:
+        items = []
+        try:
+            iterator = iter(engines)
+        except TypeError:
+            raise TypeError("Engines must be a mapping or (name, prediction) pairs.") from None
+        for item in iterator:
+            try:
+                name, prediction = item
+            except (TypeError, ValueError):
+                raise TypeError("Each engine must be a (name, prediction) pair.") from None
+            items.append((name, prediction))
+    if not items:
+        raise ValueError("At least one engine is required.")
+    seen = set()
+    for name, _ in items:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Engine names must be non-empty strings.")
+        if name in seen:
+            raise ValueError(f"Duplicate engine name: {name!r}.")
+        seen.add(name)
+    ref = list(_as_lines(reference_lines))
+    norm_opts = {
+        "nfc": nfc,
+        "normalize_arabic_urdu": normalize_arabic_urdu,
+        "strip_diacritics": strip_diacritics,
+        "normalize_punctuation": normalize_punctuation,
+        "normalize_digits": normalize_digits,
+    }
+    entries = []
+    for name, prediction in items:
+        try:
+            report = evaluate(ref, prediction, **norm_opts)
+        except ValueError as error:
+            raise ValueError(f"Engine {name!r}: {error}") from None
+        except TypeError as error:
+            raise TypeError(f"Engine {name!r}: {error}") from None
+        entry = {"rank": 0, "engine": name, "name": name}
+        for key in (
+            "lines", "exact", "blank", "ref_chars", "ref_words",
+            "char_edits", "word_edits", "cer", "wer",
+            "char_error_counts", "top_char_errors", "mismatch_lines",
+            "blank_lines", "variant_lines", "format_control_lines",
+        ):
+            entry[key] = report[key]
+        entries.append(entry)
+    entries.sort(key=lambda item: (
+        item["cer"] is None,
+        item["cer"] if item["cer"] is not None else 0.0,
+        item["wer"] is None,
+        item["wer"] if item["wer"] is not None else 0.0,
+        item["engine"],
+    ))
+    for rank, entry in enumerate(entries, 1):
+        entry["rank"] = rank
+    ranking = [entry["engine"] for entry in entries]
+    return {
+        "version": __version__,
+        "mode": "compare",
+        "normalization": _normalization_mode(**norm_opts),
+        "unicode_version": ud.unidata_version,
+        "lines": entries[0]["lines"],
+        "winner": ranking[0],
+        "ranking": ranking,
+        "engines": entries,
+    }
+
+
+def generate_benchmark(directory):
+    """Write a deterministic synthetic Urdu OCR benchmark and return relative names."""
+    if not isinstance(directory, (str, Path)) or str(directory) == "":
+        raise ValueError("Benchmark directory must not be empty.")
+    root = Path(directory)
+    targets = (
+        (root / BENCHMARK_NAMES[0], BENCHMARK_REFERENCE),
+        (root / BENCHMARK_NAMES[1], BENCHMARK_GOOD),
+        (root / BENCHMARK_NAMES[2], BENCHMARK_MEDIUM),
+        (root / BENCHMARK_NAMES[3], BENCHMARK_POOR),
+    )
+    for path, _ in targets:
+        if path.exists():
+            raise ValueError(f"Benchmark file already exists: {path.name}.")
+    try:
+        (root / "predictions").mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ValueError(f"Cannot create benchmark directory ({error.strerror}).") from None
+    created = []
+    try:
+        for path, text in targets:
+            try:
+                with path.open("x", encoding="utf-8", newline="\n") as stream:
+                    stream.write("\n".join(text) + "\n")
+            except FileExistsError:
+                raise ValueError(f"Benchmark file already exists: {path.name}.") from None
+            except OSError as error:
+                raise ValueError(f"Cannot write benchmark file ({error.strerror}).") from None
+            created.append(path)
+    except ValueError:
+        for path in created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
+    return list(BENCHMARK_NAMES)
+
+
 def _file_lines(stack, path, label):
     try:
         stream = stack.enter_context(open(path, encoding="utf-8"))
@@ -371,11 +540,50 @@ def percentage(value):
     return "n/a" if value is None else f"{value:.2%}"
 
 
+def _print_leaderboard(report):
+    headers = (
+        "Rank", "Engine filename", "CER", "WER",
+        "Exact Lines", "Blank Lines", "Char Edits",
+    )
+    rows = [
+        (
+            str(engine["rank"]), engine["engine"], percentage(engine["cer"]),
+            percentage(engine["wer"]), str(engine["exact"]), str(engine["blank"]),
+            str(engine["char_edits"]),
+        )
+        for engine in report["engines"]
+    ]
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+
+    def format_row(cells):
+        return "  ".join(
+            cell.ljust(widths[index]) if index == 1 else cell.rjust(widths[index])
+            for index, cell in enumerate(cells)
+        ).rstrip()
+
+    print(f"Comparison | Mode {report['normalization']} | Lines {report['lines']}")
+    print(format_row(headers))
+    print("  ".join("-" * width for width in widths))
+    for row in rows:
+        print(format_row(row))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="urdu-ocr-check", description=__doc__, allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"Urdu OCR Check {__version__}")
     parser.add_argument("files", nargs="*", metavar="FILE", help="Reference file then OCR file")
     parser.add_argument("--demo", action="store_true", help="Try three invented Urdu lines")
+    parser.add_argument(
+        "--compare", action="store_true",
+        help="Compare prediction engines against one reference file",
+    )
+    parser.add_argument(
+        "--generate-benchmark", metavar="DIR",
+        help="Write deterministic synthetic benchmark files into DIR",
+    )
     parser.add_argument("--nfc", action="store_true", help="Apply Unicode NFC to both inputs")
     parser.add_argument(
         "--normalize-arabic-urdu", action="store_true",
@@ -406,6 +614,23 @@ def main(argv=None):
     if unknown:
         parser.error("Unknown option. See --help. Put -- before filenames starting with a dash.")
     args.files.extend(remaining)
+    if args.generate_benchmark is not None:
+        if args.demo or args.compare or args.files:
+            parser.error("--generate-benchmark cannot be combined with files, --demo, or --compare")
+        try:
+            written = generate_benchmark(args.generate_benchmark)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.json:
+            print(json.dumps(
+                {"version": __version__, "mode": "generate-benchmark", "files": written},
+                ensure_ascii=True, allow_nan=False,
+            ))
+        else:
+            print("Benchmark generated:")
+            for name in written:
+                print(name)
+        return
     if args.demo and args.files:
         parser.error("--demo does not take files")
     norm_kwargs = {
@@ -415,6 +640,30 @@ def main(argv=None):
         "normalize_punctuation": args.normalize_punctuation,
         "normalize_digits": args.normalize_digits,
     }
+    if args.compare:
+        if args.demo:
+            parser.error("--compare does not take --demo")
+        if len(args.files) < 3:
+            parser.error("--compare needs a reference file and at least two prediction files.")
+        try:
+            with ExitStack() as stack:
+                ref = list(_file_lines(stack, args.files[0], "reference"))
+                paths = args.files[1:]
+                names = [Path(path).name for path in paths]
+                if len(set(names)) != len(names):
+                    names = paths
+                engines = [
+                    (name, _file_lines(stack, path, "prediction"))
+                    for name, path in zip(names, paths)
+                ]
+                report = compare(ref, engines, **norm_kwargs)
+        except (TypeError, ValueError) as error:
+            parser.error(str(error))
+        if args.json:
+            print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+        else:
+            _print_leaderboard(report)
+        return
     if args.demo:
         report = evaluate(*DEMO, **norm_kwargs)
     elif len(args.files) == 2:
@@ -426,7 +675,10 @@ def main(argv=None):
         except ValueError as error:
             parser.error(str(error))
     else:
-        parser.error("Use --demo or give two files in order (reference, prediction).")
+        parser.error(
+            "Use --demo, --compare, --generate-benchmark DIR, "
+            "or give two files in order (reference, prediction)."
+        )
     if args.json:
         print(json.dumps(report, ensure_ascii=True, allow_nan=False))
         return

@@ -8,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from itertools import product
 from pathlib import Path
 
-from ocrcheck import evaluate, distance, main
+from ocrcheck import compare, distance, evaluate, main
 
 
 class Check(unittest.TestCase):
@@ -85,7 +85,7 @@ class Check(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
             main(["--version"])
         self.assertEqual(exit_status.exception.code, 0)
-        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.3.0")
+        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.4.0")
 
     def test_example_files_match_demo(self):
         examples = Path(__file__).resolve().parent / "examples"
@@ -249,3 +249,61 @@ class Check(unittest.TestCase):
             report = evaluate([x], [y])
             self.assertEqual(sum(report["char_error_counts"].values()), distance(x, y))
             self.assertEqual(report["char_edits"], distance(x, y))
+
+    def test_compare_python_api_ranks_by_cer(self):
+        ref = ["abc", "def"]
+        engines = {
+            "poor": ["xyz", "uvw"],
+            "good": ["abc", "def"],
+            "medium": ["abd", "def"],
+        }
+        report = compare(ref, engines)
+        self.assertEqual(report["mode"], "compare")
+        self.assertEqual(report["normalization"], "raw")
+        self.assertEqual(report["winner"], "good")
+        self.assertEqual(report["ranking"], ["good", "medium", "poor"])
+        self.assertEqual([e["rank"] for e in report["engines"]], [1, 2, 3])
+        self.assertEqual([e["engine"] for e in report["engines"]], ["good", "medium", "poor"])
+        self.assertEqual([e["name"] for e in report["engines"]], ["good", "medium", "poor"])
+        self.assertEqual(report["engines"][0]["cer"], 0)
+        self.assertAlmostEqual(report["engines"][1]["cer"], 1 / 6)
+        self.assertAlmostEqual(report["engines"][2]["cer"], 1.0)
+        self.assertEqual(report["engines"][1]["exact"], 1)
+        self.assertEqual(report["engines"][1]["char_edits"], 1)
+        self.assertEqual(report["lines"], 2)
+
+    def test_compare_accepts_list_pairs_and_tie_breaks(self):
+        report = compare(["ab"], [("zeta", ["ax"]), ("alpha", ["ay"])])
+        self.assertEqual(report["ranking"], ["alpha", "zeta"])
+        self.assertEqual([e["rank"] for e in report["engines"]], [1, 2])
+        self.assertEqual(report["engines"][0]["cer"], .5)
+
+    def test_compare_forwards_normalization_to_every_engine(self):
+        ref = ["کتابِ، ۱۲۳"]
+        engines = {"arabic": ["كتاب, 123"], "urdu": ["کتاب, 123"]}
+        raw = compare(ref, engines)
+        self.assertGreater(raw["engines"][0]["char_edits"], 0)
+        self.assertGreater(raw["engines"][1]["char_edits"], 0)
+        normalized = compare(
+            ref, engines,
+            normalize_arabic_urdu=True,
+            strip_diacritics=True,
+            normalize_punctuation=True,
+            normalize_digits=True,
+        )
+        self.assertEqual(normalized["normalization"],
+                         "raw+arabic_urdu+strip_diacritics+punctuation+digits")
+        self.assertTrue(all(e["cer"] == 0 for e in normalized["engines"]))
+        self.assertEqual(normalized["ranking"], ["arabic", "urdu"])
+
+    def test_compare_rejects_invalid_inputs(self):
+        with self.assertRaisesRegex(ValueError, "At least one engine"):
+            compare(["a"], {})
+        with self.assertRaisesRegex(ValueError, "Duplicate engine"):
+            compare(["a"], [("same", ["a"]), ("same", ["a"])])
+        with self.assertRaisesRegex(ValueError, "Engine 'bad'"):
+            compare(["a", "b"], {"bad": ["a"]})
+        with self.assertRaises(ValueError):
+            compare(["a"], {1: ["a"]})
+        with self.assertRaises(TypeError):
+            compare(["a"], [1])

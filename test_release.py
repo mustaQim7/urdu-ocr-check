@@ -51,9 +51,9 @@ class ReleaseTests(unittest.TestCase):
                          hashlib.sha256(self.bundle.read_bytes()).digest())
 
     def test_help_and_version(self):
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.4.0")
         self.assertIn("--json", self.run_app("--help").stdout)
-        self.assertEqual(self.run_app("--version").stdout.strip(), "Urdu OCR Check 0.3.0")
+        self.assertEqual(self.run_app("--version").stdout.strip(), "Urdu OCR Check 0.4.0")
 
     def test_demo_without_source_directory(self):
         result = self.run_app("--json", "--demo")
