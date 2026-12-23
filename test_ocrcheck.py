@@ -1,6 +1,7 @@
 """Run with python -m unittest -v inside the extracted project."""
 import io
 import json
+import random
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -112,3 +113,139 @@ class Check(unittest.TestCase):
             self.assertEqual(exit_status.exception.code, 2)
             self.assertIn("UTF-8", errors.getvalue())
             self.assertNotIn("private", errors.getvalue())
+
+    def test_default_normalization_unchanged(self):
+        result = evaluate(["کتاب", "میرا نام", "پانی"], ["كتاب", "میرا کام", ""])
+        self.assertEqual(result["normalization"], "raw")
+        self.assertEqual((result["cer"], result["wer"], result["char_edits"]), (.375, .75, 6))
+        self.assertEqual(result["char_error_counts"],
+                         {"substitutions": 2, "deletions": 4, "insertions": 0})
+        nfc_only = evaluate(["آ"], ["ا\u0653"], nfc=True)
+        self.assertEqual(nfc_only["normalization"], "NFC")
+
+    def test_normalize_arabic_urdu_flag(self):
+        ref = ["کتاب", "یہ", "ہے"]
+        pred = ["كتاب", "يه", "هے"]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["exact"], 0)
+        self.assertEqual(raw["char_edits"], 4)
+        result = evaluate(ref, pred, normalize_arabic_urdu=True)
+        self.assertEqual(result["normalization"], "raw+arabic_urdu")
+        self.assertEqual((result["exact"], result["char_edits"]), (3, 0))
+        arabic_ref = evaluate(["كتاب"], ["کتاب"], normalize_arabic_urdu=True)
+        self.assertEqual(arabic_ref["exact"], 1)
+
+    def test_strip_diacritics_flag(self):
+        ref = ["سَلام", "کِتاب", "مُحَمَّد", "\u08e4\u0628"]
+        pred = ["سلام", "کتاب", "محمد", "ب"]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["exact"], 0)
+        result = evaluate(ref, pred, strip_diacritics=True)
+        self.assertEqual(result["normalization"], "raw+strip_diacritics")
+        self.assertEqual((result["exact"], result["char_edits"]), (4, 0))
+        # Only Arabic/Urdu combining marks are removed; other marks remain.
+        other = evaluate(["e\u0301"], ["e"], strip_diacritics=True)
+        self.assertEqual(other["char_edits"], 1)
+
+    def test_normalize_punctuation_flag(self):
+        ref = ["کیا حال ہے؟", "الف، ب؛ ج۔", "«سلام»", "“ٹھیک”…"]
+        pred = ["کیا حال ہے?", "الف, ب; ج.", "\"سلام\"", "\"ٹھیک\"..."]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["exact"], 0)
+        result = evaluate(ref, pred, normalize_punctuation=True)
+        self.assertEqual(result["normalization"], "raw+punctuation")
+        self.assertEqual((result["exact"], result["char_edits"]), (4, 0))
+
+    def test_normalize_digits_flag(self):
+        ref = ["۱۲۳۴۵۶۷۸۹۰", "٠١٢٣٤٥٦٧٨٩"]
+        pred = ["1234567890", "0123456789"]
+        raw = evaluate(ref, pred)
+        self.assertEqual(raw["exact"], 0)
+        self.assertEqual(raw["char_edits"], 20)
+        result = evaluate(ref, pred, normalize_digits=True)
+        self.assertEqual(result["normalization"], "raw+digits")
+        self.assertEqual((result["exact"], result["char_edits"]), (2, 0))
+
+    def test_all_normalization_flags_combine(self):
+        ref = ["كتابِ، ۱۲۳؟"]
+        pred = ["کتاب, 123?"]
+        result = evaluate(
+            ref, pred,
+            strip_diacritics=True, normalize_arabic_urdu=True,
+            normalize_punctuation=True, normalize_digits=True,
+        )
+        self.assertEqual(result["normalization"],
+                         "raw+arabic_urdu+strip_diacritics+punctuation+digits")
+        self.assertEqual((result["exact"], result["char_edits"]), (1, 0))
+
+    def test_character_error_taxonomy(self):
+        substitution = evaluate(["abc"], ["axc"])
+        self.assertEqual(substitution["char_error_counts"],
+                         {"substitutions": 1, "deletions": 0, "insertions": 0})
+        self.assertEqual(substitution["top_char_errors"],
+                         [{"op": "sub", "ref": "b", "pred": "x", "count": 1}])
+        deletion = evaluate(["abc"], ["ac"])
+        self.assertEqual(deletion["char_error_counts"],
+                         {"substitutions": 0, "deletions": 1, "insertions": 0})
+        self.assertEqual(deletion["top_char_errors"],
+                         [{"op": "del", "ref": "b", "pred": "", "count": 1}])
+        insertion = evaluate(["ac"], ["abc"])
+        self.assertEqual(insertion["char_error_counts"],
+                         {"substitutions": 0, "deletions": 0, "insertions": 1})
+        self.assertEqual(insertion["top_char_errors"],
+                         [{"op": "ins", "ref": "", "pred": "b", "count": 1}])
+
+    def test_taxonomy_aggregates_across_mismatched_lines_only(self):
+        result = evaluate(["abcd", "xyz", ""], ["abXd", "xz", "12"])
+        self.assertEqual(result["char_error_counts"],
+                         {"substitutions": 1, "deletions": 1, "insertions": 2})
+        self.assertEqual(result["char_edits"], 4)
+        self.assertEqual(sum(result["char_error_counts"].values()), result["char_edits"])
+        matched = evaluate(["سلام", "کتاب"], ["سلام", "کتاب"])
+        self.assertEqual(matched["char_error_counts"],
+                         {"substitutions": 0, "deletions": 0, "insertions": 0})
+        self.assertEqual(matched["top_char_errors"], [])
+
+    def test_taxonomy_uses_normalized_text(self):
+        raw = evaluate(["بِ"], ["ب"])
+        self.assertEqual(raw["char_error_counts"],
+                         {"substitutions": 0, "deletions": 1, "insertions": 0})
+        normalized = evaluate(["بِ"], ["ب"], strip_diacritics=True)
+        self.assertEqual(normalized["char_error_counts"],
+                         {"substitutions": 0, "deletions": 0, "insertions": 0})
+        self.assertEqual(normalized["top_char_errors"], [])
+
+    def test_taxonomy_top_pairs_sorted_and_capped(self):
+        result = evaluate(["ی"] * 25, ["ي"] * 25)
+        self.assertEqual(result["char_error_counts"],
+                         {"substitutions": 25, "deletions": 0, "insertions": 0})
+        self.assertEqual(result["top_char_errors"],
+                         [{"op": "sub", "ref": "ی", "pred": "ي", "count": 25}])
+        many = evaluate([chr(0x0627 + i) for i in range(12)],
+                        [chr(0x0627 + i + 40) for i in range(12)])
+        self.assertEqual(many["char_error_counts"]["substitutions"], 12)
+        self.assertEqual(len(many["top_char_errors"]), 10)
+        ordered = evaluate(["aa", "b"], ["bb", "x"])
+        self.assertEqual(ordered["top_char_errors"], [
+            {"op": "sub", "ref": "a", "pred": "b", "count": 2},
+            {"op": "sub", "ref": "b", "pred": "x", "count": 1},
+        ])
+
+    def test_taxonomy_matches_distance_on_long_hirschberg_inputs(self):
+        a = "ا" * 70
+        b = "ب" * 70
+        result = evaluate([a], [b])
+        self.assertEqual(distance(a, b), 70)
+        self.assertEqual(result["char_edits"], 70)
+        self.assertEqual(result["char_error_counts"],
+                         {"substitutions": 70, "deletions": 0, "insertions": 0})
+        self.assertEqual(result["top_char_errors"],
+                         [{"op": "sub", "ref": "ا", "pred": "ب", "count": 70}])
+        rng = random.Random(7)
+        alphabet = "ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی"
+        for _ in range(10):
+            x = "".join(rng.choices(alphabet, k=rng.randint(65, 90)))
+            y = "".join(rng.choices(alphabet, k=rng.randint(65, 90)))
+            report = evaluate([x], [y])
+            self.assertEqual(sum(report["char_error_counts"].values()), distance(x, y))
+            self.assertEqual(report["char_edits"], distance(x, y))

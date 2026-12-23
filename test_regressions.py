@@ -162,6 +162,50 @@ class FileTests(unittest.TestCase):
         self.pred.write_bytes(b"\n")
         self.assertIn("Blank predictions (first 10 lines) 1", self.call(self.ref, self.pred))
 
+    def test_cli_normalization_flags_and_json_report(self):
+        self.ref.write_bytes("كتابِ، ۱۲۳؟\n".encode())
+        self.pred.write_bytes("کتاب, 123?\n".encode())
+        raw = json.loads(self.call(self.ref, self.pred, "--json"))
+        self.assertEqual(raw["normalization"], "raw")
+        self.assertEqual(raw["exact"], 0)
+        self.assertGreater(raw["char_edits"], 0)
+        report = json.loads(self.call(
+            self.ref, self.pred, "--json", "--strip-diacritics",
+            "--normalize-arabic-urdu", "--normalize-punctuation", "--normalize-digits",
+        ))
+        self.assertEqual(report["normalization"],
+                         "raw+arabic_urdu+strip_diacritics+punctuation+digits")
+        self.assertEqual((report["exact"], report["char_edits"]), (1, 0))
+        self.assertEqual(report["char_error_counts"],
+                         {"substitutions": 0, "deletions": 0, "insertions": 0})
+        self.assertEqual(report["top_char_errors"], [])
+        interleaved = json.loads(self.call(
+            "--normalize-digits", self.ref, "--json", "--strip-diacritics",
+            self.pred, "--normalize-arabic-urdu", "--normalize-punctuation",
+        ))
+        self.assertEqual(report, interleaved)
+
+    def test_cli_human_output_error_breakdown(self):
+        self.ref.write_bytes(b"cat\n")
+        self.pred.write_bytes(b"cut\n")
+        out = self.call(self.ref, self.pred)
+        self.assertIn("CER 33.33% (1/3)", out)
+        self.assertIn("Char errors | Substitutions 1 | Deletions 0 | Insertions 0", out)
+        self.assertIn("Top char errors (top 10) 'a'->'u' (1)", out)
+        self.pred.write_bytes(b"\n")
+        out = self.call(self.ref, self.pred)
+        self.assertIn("Char errors | Substitutions 0 | Deletions 3 | Insertions 0", out)
+        self.assertIn("'a'-><empty> (1), 'c'-><empty> (1), 't'-><empty> (1)", out)
+
+    def test_cli_demo_accepts_new_normalization_flags(self):
+        report = json.loads(self.call("--demo", "--json", "--normalize-arabic-urdu"))
+        self.assertEqual(report["normalization"], "raw+arabic_urdu")
+        self.assertEqual(report["char_edits"], 5)
+        self.assertEqual(report["cer"], 5 / 16)
+        self.assertEqual(report["wer"], 0.5)
+        self.assertEqual(report["char_error_counts"],
+                         {"substitutions": 1, "deletions": 4, "insertions": 0})
+
     def test_help_is_safe_with_non_ascii_program_path(self):
         from unittest.mock import patch
         with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
@@ -169,4 +213,7 @@ class FileTests(unittest.TestCase):
             self.assertNotIn("Private", help_text)
             self.assertNotIn("آزمائش", help_text)
             self.assertIn("urdu-ocr-check", help_text)
+            for flag in ("--normalize-arabic-urdu", "--strip-diacritics",
+                         "--normalize-punctuation", "--normalize-digits"):
+                self.assertIn(flag, help_text)
             help_text.encode("cp1252")

@@ -82,13 +82,30 @@ split, script and normalization mode.
   stop the run. The reported line is where one file ends first. It cannot
   identify which earlier line was omitted. A single missing prediction for a
   one-line document needs one blank line, not a zero-byte file.
-- The default is raw text. Add `--nfc` for canonical Unicode normalization
-  of both files. This choice is recorded in the report.
+- The default is raw text (identical to v0.2.0). Opt in to any combination of
+  normalization flags, recorded in the report's `normalization` field:
+  - `--nfc` — canonical Unicode normalization (NFC) of both inputs.
+  - `--normalize-arabic-urdu` — map Arabic kaf `ك` (`U+0643`) to Urdu `ک`
+    (`U+06A9`), Arabic yeh `ي` (`U+064A`) to Urdu `ی` (`U+06CC`), and Arabic
+    heh `ه` (`U+0647`) to Urdu `ہ` (`U+06C1`).
+  - `--strip-diacritics` — remove Arabic/Urdu harakat and combining
+    diacritics (category `Mn` in the Arabic blocks `U+0600`–`U+06FF` and
+    `U+08A0`–`U+08FF`).
+  - `--normalize-punctuation` — map Arabic/Urdu punctuation (`،`, `؛`, `؟`,
+    `۔`, `٪`, `٫`, `٬`) and curly quotes, dashes, guillemets and ellipsis to
+    ASCII equivalents.
+  - `--normalize-digits` — map Urdu/Extended Arabic-Indic (`۰`–`۹`) and
+    Arabic-Indic (`٠`–`٩`) digits to ASCII `0`–`9`.
 - For each line compute Levenshtein distance with unit insert, delete and
   substitute costs. Sum the distances, then divide by total reference units.
   CER uses Unicode code points including spaces. WER splits on whitespace,
   keeping attached punctuation. Exact counts compare full lines in the chosen
   mode. Blank counts include whitespace-only predictions.
+- Across all mismatched lines, character-level edits are broken down into exact
+  totals of **substitutions**, **deletions**, and **insertions** (summing to
+  `char_edits`), along with the top ten mismatched character pairs (`ref` ->
+  `pred`, using `<empty>` for deletions/insertions and Unicode code points for
+  non-ASCII characters in text output).
 - Empty reference lines can contribute insertions. A zero total denominator
   gives `n/a` or JSON `null`. Rates can exceed 100%. JSON uses ratios, so
   0.25 means 25%.
@@ -102,6 +119,27 @@ split, script and normalization mode.
   lines for long documents. A single very long, heavily changed line may
   still require significant processing time and memory.
 
+Example commands and a `--demo` report showing the new error breakdown:
+
+```sh
+python ocrcheck.py --demo --normalize-arabic-urdu
+python ocrcheck.py examples/reference.txt examples/prediction.txt \
+  --nfc --normalize-arabic-urdu --strip-diacritics \
+  --normalize-punctuation --normalize-digits
+```
+
+```text
+Demo | invented text pairs
+Mode raw | Lines 3 | Exact 0 | Blank 1
+CER 37.50% (6/16)
+WER 75.00% (3/4)
+Char errors | Substitutions 2 | Deletions 4 | Insertions 0
+Top char errors (top 10) U+0627-><empty> (1), U+0646-><empty> (1), U+067E-><empty> (1), U+06CC-><empty> (1), U+0646->U+06A9 (1), U+06A9->U+0643 (1)
+Mismatches (first 10 lines) 1, 2, 3
+Blank predictions (first 10 lines) 3
+Kaf/yeh variants only (first 10 lines) 1
+```
+
 ## Python API
 
 From a source checkout, run Python in the project directory.
@@ -111,18 +149,35 @@ from ocrcheck import evaluate
 
 report = evaluate(["کتاب", "پانی"], ["كتاب", ""])
 assert report["char_edits"] == 5
+assert report["char_error_counts"] == {"substitutions": 1, "deletions": 4, "insertions": 0}
 assert report["blank_lines"] == [2]
+
+normalized = evaluate(
+    ["کتاب، ۱۲۳"],
+    ["كتاب, 123"],
+    normalize_arabic_urdu=True,
+    normalize_punctuation=True,
+    normalize_digits=True,
+)
+assert normalized["exact"] == 1
 ```
 
 `evaluate` accepts two strings or two iterables of lines. A string is a
 document. An empty string represents one blank line. For streamed input,
 supply one string per line without its line terminator. An empty list means
-zero lines. Use `nfc=True` to opt into NFC. The default mode counts Unicode
-code points, so a visible letter plus a combining mark can count as two units.
+zero lines. Opt-in keyword arguments are `nfc=False`,
+`normalize_arabic_urdu=False`, `strip_diacritics=False`,
+`normalize_punctuation=False`, and `normalize_digits=False`. The default mode
+counts Unicode code points, so a visible letter plus a combining mark can count
+as two units. The report includes `char_error_counts` (dict with
+`substitutions`, `deletions`, and `insertions`) and `top_char_errors` (up to ten
+dicts with `op`, `ref`, `pred`, and `count`).
 
 ## Feedback and privacy
 
-The program reads files locally and omits the input text from the report.
+The program reads files locally and omits full input lines from the report.
+`top_char_errors` reports only individual differing characters (escaped as
+`\uXXXX` in JSON and printed as code points or printable ASCII in text output).
 Check any report before sharing. [Report a bug or suggest an improvement](https://github.com/mustaQim7/urdu-ocr-check/issues/new/choose)
 with invented examples. Keep private documents outside the project.
 

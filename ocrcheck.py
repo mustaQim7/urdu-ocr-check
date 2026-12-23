@@ -4,17 +4,51 @@ import io
 import json
 import sys
 import unicodedata as ud
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack
 from functools import lru_cache
 from itertools import chain, zip_longest
 
 __version__ = "0.2.0"
 
-# For diagnostics only. Do not use these mappings to compute error rates.
+# For diagnostics only. Do not use these mappings to compute default error rates.
 VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
+ARABIC_URDU_MAP = str.maketrans({
+    "\u0643": "\u06a9",  # Arabic kaf -> Urdu kaf
+    "\u064a": "\u06cc",  # Arabic yeh -> Urdu yeh
+    "\u0647": "\u06c1",  # Arabic heh -> Urdu heh goal
+})
+DIACRITICS_MAP = str.maketrans({
+    cp: None
+    for start, stop in ((0x0600, 0x0700), (0x08A0, 0x0900))
+    for cp in range(start, stop)
+    if ud.category(chr(cp)) == "Mn"
+})
+PUNCTUATION_MAP = str.maketrans({
+    "\u060c": ",",    # Arabic comma
+    "\u061b": ";",    # Arabic semicolon
+    "\u061f": "?",    # Arabic question mark
+    "\u06d4": ".",    # Arabic/Urdu full stop
+    "\u066a": "%",    # Arabic percent sign
+    "\u066b": ".",    # Arabic decimal separator
+    "\u066c": ",",    # Arabic thousands separator
+    "\u2018": "'",    # Left single quotation mark
+    "\u2019": "'",    # Right single quotation mark
+    "\u201c": '"',    # Left double quotation mark
+    "\u201d": '"',    # Right double quotation mark
+    "\u2013": "-",    # En dash
+    "\u2014": "-",    # Em dash
+    "\u2026": "...",  # Horizontal ellipsis
+    "\u00ab": '"',    # Left double angle quotation mark
+    "\u00bb": '"',    # Right double angle quotation mark
+})
+DIGITS_MAP = str.maketrans({
+    **{ord("\u06f0") + i: str(i) for i in range(10)},  # Urdu/Persian digits
+    **{ord("\u0660") + i: str(i) for i in range(10)},  # Arabic-Indic digits
+})
 DEMO = (["کتاب", "میرا نام", "پانی"], ["كتاب", "میرا کام", ""])
 LIMIT = 10
+_DP_CELL_LIMIT = 4096
 
 
 def distance(a, b):
@@ -96,10 +130,162 @@ def _as_lines(value):
     return value
 
 
-def evaluate(ref, pred, *, nfc=False):
+def _normalize_text(
+    text,
+    *,
+    nfc=False,
+    normalize_arabic_urdu=False,
+    strip_diacritics=False,
+    normalize_punctuation=False,
+    normalize_digits=False,
+):
+    if nfc:
+        text = ud.normalize("NFC", text)
+    if strip_diacritics:
+        text = text.translate(DIACRITICS_MAP)
+    if normalize_arabic_urdu:
+        text = text.translate(ARABIC_URDU_MAP)
+    if normalize_punctuation:
+        text = text.translate(PUNCTUATION_MAP)
+    if normalize_digits:
+        text = text.translate(DIGITS_MAP)
+    return text
+
+
+def _normalization_mode(
+    *,
+    nfc=False,
+    normalize_arabic_urdu=False,
+    strip_diacritics=False,
+    normalize_punctuation=False,
+    normalize_digits=False,
+):
+    base = "NFC" if nfc else "raw"
+    extras = []
+    if normalize_arabic_urdu:
+        extras.append("arabic_urdu")
+    if strip_diacritics:
+        extras.append("strip_diacritics")
+    if normalize_punctuation:
+        extras.append("punctuation")
+    if normalize_digits:
+        extras.append("digits")
+    return "+".join([base, *extras])
+
+
+def _edit_scores_row(a, b):
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            sub = prev[j - 1] + (ca != cb)
+            dele = prev[j] + 1
+            ins = curr[j - 1] + 1
+            curr[j] = sub if sub <= dele and sub <= ins else (dele if dele <= ins else ins)
+        prev = curr
+    return prev
+
+
+def _align_dp(a, b):
+    n, m = len(a), len(b)
+    table = [list(range(m + 1))]
+    for i, ca in enumerate(a, 1):
+        prev = table[-1]
+        row = [i] + [0] * m
+        for j, cb in enumerate(b, 1):
+            sub = prev[j - 1] + (ca != cb)
+            dele = prev[j] + 1
+            ins = row[j - 1] + 1
+            row[j] = sub if sub <= dele and sub <= ins else (dele if dele <= ins else ins)
+        table.append(row)
+    edits = []
+    i, j = n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0 and table[i][j] == table[i - 1][j - 1] + (a[i - 1] != b[j - 1]):
+            if a[i - 1] != b[j - 1]:
+                edits.append(("sub", a[i - 1], b[j - 1]))
+            i -= 1
+            j -= 1
+        elif i > 0 and table[i][j] == table[i - 1][j] + 1:
+            edits.append(("del", a[i - 1], ""))
+            i -= 1
+        else:
+            edits.append(("ins", "", b[j - 1]))
+            j -= 1
+    edits.reverse()
+    return edits
+
+
+def _align_hirschberg(a, b):
+    if not a:
+        return [("ins", "", ch) for ch in b]
+    if not b:
+        return [("del", ch, "") for ch in a]
+    if len(a) == 1:
+        ch = a[0]
+        idx = b.find(ch)
+        if idx >= 0:
+            return [("ins", "", x) for x in b[:idx]] + [("ins", "", x) for x in b[idx + 1:]]
+        return [("sub", ch, b[0])] + [("ins", "", x) for x in b[1:]]
+    if len(b) == 1:
+        ch = b[0]
+        idx = a.find(ch)
+        if idx >= 0:
+            return [("del", x, "") for x in a[:idx]] + [("del", x, "") for x in a[idx + 1:]]
+        return [("sub", a[0], ch)] + [("del", x, "") for x in a[1:]]
+    if len(a) * len(b) <= _DP_CELL_LIMIT:
+        return _align_dp(a, b)
+    mid = len(a) // 2
+    left = _edit_scores_row(a[:mid], b)
+    right = _edit_scores_row(a[mid:][::-1], b[::-1])[::-1]
+    split = min(range(len(b) + 1), key=lambda j: left[j] + right[j])
+    return _align_hirschberg(a[:mid], b[:split]) + _align_hirschberg(a[mid:], b[split:])
+
+
+def _align_edits(a, b):
+    """Exact optimal character-level edit operations after trimming shared ends."""
+    start, end = 0, min(len(a), len(b))
+    while start < end and a[start] == b[start]:
+        start += 1
+    end_a, end_b = len(a), len(b)
+    while end_a > start and end_b > start and a[end_a - 1] == b[end_b - 1]:
+        end_a -= 1
+        end_b -= 1
+    return _align_hirschberg(a[start:end_a], b[start:end_b])
+
+
+def _format_char(ch):
+    if not ch:
+        return "<empty>"
+    code = ord(ch)
+    if 0x21 <= code <= 0x7E and ch != "'":
+        return f"'{ch}'"
+    return f"U+{code:04X}"
+
+
+def evaluate(
+    ref,
+    pred,
+    *,
+    nfc=False,
+    normalize_arabic_urdu=False,
+    strip_diacritics=False,
+    normalize_punctuation=False,
+    normalize_digits=False,
+):
     """Score two text strings or iterables of lines without line terminators."""
     chars = words = ce = we = exact = blank = count = 0
+    substitutions = deletions = insertions = 0
+    pair_counts = Counter()
     variants, controls, errors, blanks = [], [], [], []
+    norm_opts = {
+        "nfc": nfc,
+        "normalize_arabic_urdu": normalize_arabic_urdu,
+        "strip_diacritics": strip_diacritics,
+        "normalize_punctuation": normalize_punctuation,
+        "normalize_digits": normalize_digits,
+    }
+    any_norm = any(norm_opts.values())
     missing = object()
     pairs = zip_longest(_as_lines(ref), _as_lines(pred), fillvalue=missing)
     for count, (a, b) in enumerate(pairs, 1):
@@ -117,12 +303,12 @@ def evaluate(ref, pred, *, nfc=False):
                     f"NUL in {label} at line {count}. Check for binary data or UTF-16. "
                     "Use UTF-8 text."
                 )
-        if nfc:
-            a, b = ud.normalize("NFC", a), ud.normalize("NFC", b)
+        if any_norm:
+            a = _normalize_text(a, **norm_opts)
+            b = _normalize_text(b, **norm_opts)
         aa, bb = a.split(), b.split()
         chars += len(a)
         words += len(aa)
-        ce += distance(a, b)
         we += distance(aa, bb)
         exact += a == b
         if not bb:
@@ -130,6 +316,16 @@ def evaluate(ref, pred, *, nfc=False):
             if len(blanks) < LIMIT:
                 blanks.append(count)
         if a != b:
+            edits = _align_edits(a, b)
+            ce += len(edits)
+            for op, ref_ch, pred_ch in edits:
+                if op == "sub":
+                    substitutions += 1
+                elif op == "del":
+                    deletions += 1
+                else:
+                    insertions += 1
+                pair_counts[(op, ref_ch, pred_ch)] += 1
             if len(errors) < LIMIT:
                 errors.append(count)
             if len(variants) < LIMIT and a.translate(VARIANTS) == b.translate(VARIANTS):
@@ -138,12 +334,24 @@ def evaluate(ref, pred, *, nfc=False):
             controls.append(count)
     if not count:
         raise ValueError("No lines to score.")
+    top_pairs = [
+        {"op": op, "ref": ref_ch, "pred": pred_ch, "count": n}
+        for (op, ref_ch, pred_ch), n in sorted(
+            pair_counts.items(), key=lambda item: (-item[1], item[0])
+        )[:LIMIT]
+    ]
     return {
-        "version": __version__, "normalization": "NFC" if nfc else "raw",
+        "version": __version__, "normalization": _normalization_mode(**norm_opts),
         "unicode_version": ud.unidata_version,
         "lines": count, "exact": exact, "blank": blank,
         "ref_chars": chars, "ref_words": words, "char_edits": ce, "word_edits": we,
         "cer": ce / chars if chars else None, "wer": we / words if words else None,
+        "char_error_counts": {
+            "substitutions": substitutions,
+            "deletions": deletions,
+            "insertions": insertions,
+        },
+        "top_char_errors": top_pairs,
         "mismatch_lines": errors, "blank_lines": blanks,
         "variant_lines": variants, "format_control_lines": controls,
     }
@@ -169,6 +377,22 @@ def main(argv=None):
     parser.add_argument("files", nargs="*", metavar="FILE", help="Reference file then OCR file")
     parser.add_argument("--demo", action="store_true", help="Try three invented Urdu lines")
     parser.add_argument("--nfc", action="store_true", help="Apply Unicode NFC to both inputs")
+    parser.add_argument(
+        "--normalize-arabic-urdu", action="store_true",
+        help="Map Arabic kaf/yeh/heh (U+0643/U+064A/U+0647) to Urdu (U+06A9/U+06CC/U+06C1)",
+    )
+    parser.add_argument(
+        "--strip-diacritics", action="store_true",
+        help="Remove Arabic/Urdu harakat and combining diacritics (U+0600-U+06FF, U+08A0-U+08FF Mn)",
+    )
+    parser.add_argument(
+        "--normalize-punctuation", action="store_true",
+        help="Map Arabic/Urdu punctuation and curly quotes/dashes to ASCII equivalents",
+    )
+    parser.add_argument(
+        "--normalize-digits", action="store_true",
+        help="Map Urdu/Arabic digits (U+06F0-U+06F9, U+0660-U+0669) to ASCII 0-9",
+    )
     parser.add_argument("--json", action="store_true", help="Return JSON with rates as ratios")
     argv = list(sys.argv[1:] if argv is None else argv)
     # Keep everything after -- literal, including a filename such as --demo.
@@ -184,14 +408,21 @@ def main(argv=None):
     args.files.extend(remaining)
     if args.demo and args.files:
         parser.error("--demo does not take files")
+    norm_kwargs = {
+        "nfc": args.nfc,
+        "normalize_arabic_urdu": args.normalize_arabic_urdu,
+        "strip_diacritics": args.strip_diacritics,
+        "normalize_punctuation": args.normalize_punctuation,
+        "normalize_digits": args.normalize_digits,
+    }
     if args.demo:
-        report = evaluate(*DEMO, nfc=args.nfc)
+        report = evaluate(*DEMO, **norm_kwargs)
     elif len(args.files) == 2:
         try:
             with ExitStack() as stack:
                 ref = _file_lines(stack, args.files[0], "reference")
                 pred = _file_lines(stack, args.files[1], "prediction")
-                report = evaluate(ref, pred, nfc=args.nfc)
+                report = evaluate(ref, pred, **norm_kwargs)
         except ValueError as error:
             parser.error(str(error))
     else:
@@ -202,9 +433,20 @@ def main(argv=None):
     if args.demo:
         print("Demo | invented text pairs")
     r = report
+    counts = r["char_error_counts"]
     print(f"Mode {r['normalization']} | Lines {r['lines']} | Exact {r['exact']} | Blank {r['blank']}")
     print(f"CER {percentage(r['cer'])} ({r['char_edits']}/{r['ref_chars']})")
     print(f"WER {percentage(r['wer'])} ({r['word_edits']}/{r['ref_words']})")
+    print(
+        f"Char errors | Substitutions {counts['substitutions']} | "
+        f"Deletions {counts['deletions']} | Insertions {counts['insertions']}"
+    )
+    if r["top_char_errors"]:
+        items = [
+            f"{_format_char(item['ref'])}->{_format_char(item['pred'])} ({item['count']})"
+            for item in r["top_char_errors"]
+        ]
+        print(f"Top char errors (top {LIMIT}) {', '.join(items)}")
     for key, label in (("mismatch_lines", "Mismatches"), ("blank_lines", "Blank predictions"),
                        ("variant_lines", "Kaf/yeh variants only"),
                        ("format_control_lines", "Unicode format controls")):
