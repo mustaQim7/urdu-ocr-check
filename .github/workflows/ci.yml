@@ -29,3 +29,5 @@ jobs:
         run: python -m unittest discover -s . -p "test_*.py" -v
       - name: Build single-file .pyz
         run: python build_pyz.py
+
+# trigger workflow registration with workflow scope
