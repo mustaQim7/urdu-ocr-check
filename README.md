@@ -1,3 +1,5 @@
+[![CI](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#why-urdu-ocr-check)
+
 # urdu-ocr-check — Offline Urdu OCR Evaluation (CER, WER, Variants & Error Taxonomy)
 
 **Urdu OCR evaluation** for **Nastaliq / Arabic script**: measure **Character Error Rate (CER)**, **Word Error Rate (WER)**, **Arabic vs Urdu kaf/yeh variants**, blank predictions, and character-level errors. **Offline, zero-dependency**, runs on **Python 3.9+** with the standard library only — no pip install or API keys — and ships as a **single-file `.pyz`**.
