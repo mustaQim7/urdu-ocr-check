@@ -1,6 +1,8 @@
-[![CI](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#why-urdu-ocr-check)
+[![CI](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml) [![Live Demo: Interactive HTML Leaderboard](https://img.shields.io/badge/Live%20Demo-Interactive%20HTML%20Leaderboard-blue)](https://mustaqim7.github.io/urdu-ocr-check/) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#why-urdu-ocr-check)
 
 # urdu-ocr-check — Urdu-first & Multilingual Offline OCR Evaluation (CER, WER, Variants, Error Taxonomy)
+
+**Live Demo:** [Interactive HTML Leaderboard](https://mustaqim7.github.io/urdu-ocr-check/) — explore the visually formatted v0.6.0 report in your browser.
 
 **Urdu-first OCR evaluation** for **Nastaliq / Arabic script** with multilingual presets for Arabic, Hindi/Devanagari, English/Latin, and mixed-script documents: measure **Character Error Rate (CER)**, **Word Error Rate (WER)**, **Arabic vs Urdu kaf/yeh variants**, blank predictions, and character-level errors. **Offline, zero-dependency**, runs on **Python 3.9+** with the standard library only — no pip install or API keys — and ships as a **single-file `.pyz`**.
 
@@ -53,6 +55,19 @@ assert report["exact"] == 1
 assert report["char_error_counts"] == {
     "substitutions": 0, "deletions": 0, "insertions": 0
 }
+```
+
+### Quickstart options (v0.6.0)
+
+- **Live Demo** — open the [Interactive HTML Leaderboard](https://mustaqim7.github.io/urdu-ocr-check/) directly in your browser.
+- **Script presets** — `--script` (alias `--preset`) accepts `raw`, `urdu-arabic`, `arabic`, `devanagari`, `latin`, and `universal`. See [Script presets](#script-presets-urdu-first--multilingual).
+- **Visual HTML reports** — `--format html` emits a self-contained HTML5 report with inline CSS only, summary cards, metadata, top character errors, and color-coded compare leaderboards.
+- **Batch folder comparison** — `--compare-dir DIR` reads `DIR/reference.txt` and every sorted `*.txt` file in `DIR/predictions/`, forwarding `--format`, `--script`/`--preset`, and normalization flags.
+
+```sh
+python ocrcheck.py examples/reference.txt examples/prediction.txt --script urdu-arabic
+python ocrcheck.py examples/reference.txt examples/prediction.txt --format html > report.html
+python ocrcheck.py --compare-dir benchmark --format html > leaderboard.html
 ```
 
 **ک or ك?** Two letters can look almost identical and still change the score.
