@@ -2,9 +2,11 @@
 
 ## 0.6.0 (2026-12-24)
 
+- Add `--format html` for single evaluations (including `--demo`), `--compare`, and `--compare-dir`. Reports are self-contained HTML5 with inline CSS only, escaped filenames and diagnostics, summary cards, metadata, a top character errors table, and a ranked compare leaderboard with green/yellow/red CER badges.
+- Add `--compare-dir DIR` to read `DIR/reference.txt` and every sorted `*.txt` file in `DIR/predictions/`, forwarding `--format`, `--script`/`--preset`, and normalization flags to the existing comparison logic while rejecting incompatible options.
 - Add multilingual script presets via `--script`/`--preset` and `script=` on `evaluate()` and `compare()`: `raw` (default, v0.5.0-compatible), `urdu-arabic` (Urdu-first default bundle), `arabic` (safe Arabic normalization without Urdu kaf/yeh remapping), `devanagari`, `latin`, and `universal`. Individual normalization flags combine with presets, Python flags accept `None`/`True`/`False` overrides, and CLI `--no-*` switches disable preset defaults.
 - Add Devanagari danda/double-danda and abbreviation-sign punctuation normalization (`--normalize-devanagari-punctuation`).
-- Report active `script` and effective `normalization_options` in text, JSON, CSV, and Markdown output while preserving legacy raw-mode metrics and fields.
+- Report active `script` and effective `normalization_options` in text, JSON, CSV, Markdown, and HTML output while preserving legacy raw-mode metrics and fields.
 
 ## 0.5.0 (2026-12-24)
 

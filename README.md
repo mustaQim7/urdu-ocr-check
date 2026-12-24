@@ -13,7 +13,7 @@
 - **Blank-line and variant detection** — finds missing predictions and lines that differ only by Arabic vs Urdu kaf/yeh lookalikes.
 - **Configurable normalization flags** — `--strip-kashida`, `--strip-invisible`, `--normalize-presentation-forms`, `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, `--normalize-digits`, and `--normalize-devanagari-punctuation` (plus `--nfc`), all opt-in.
 - **Character-level error taxonomy** — exact totals for substitutions, deletions, and insertions, plus top mismatched character pairs.
-- **Report formats** — plain text (default), JSON, RFC4180-safe CSV, and GitHub-flavored Markdown tables for pasting into issues, PRs, or research notes.
+- **Report formats** — plain text (default), JSON, RFC4180-safe CSV, GitHub-flavored Markdown tables, and self-contained HTML5 reports with inline CSS only.
 
 ## Quickstart
 
@@ -162,7 +162,7 @@ assert report["script"] == "latin"
 assert report["normalization_options"]["normalize_punctuation"] is True
 ```
 
-Reports include the active `script` and `normalization_options` (boolean map of effective settings) in text, JSON, CSV, and Markdown output. The legacy `normalization` mode string and all existing metrics remain unchanged.
+Reports include the active `script` and `normalization_options` (boolean map of effective settings) in text, JSON, CSV, Markdown, and HTML output. The legacy `normalization` mode string and all existing metrics remain unchanged.
 
 ## Compare multiple OCR engines
 
@@ -184,6 +184,13 @@ python ocrcheck.py benchmark/reference.txt --compare \
   benchmark/predictions/engine_poor.txt
 ```
 
+Use `--compare-dir DIR` to read `DIR/reference.txt` and automatically discover every `*.txt` file in `DIR/predictions/` (sorted by filename), then print the ranked leaderboard. It supports `--format`, `--script`/`--preset`, and all normalization flags, and cannot be combined with `--compare`, `--generate-benchmark`, `--demo`, or positional files.
+
+```sh
+python ocrcheck.py --compare-dir benchmark
+python ocrcheck.py --compare-dir benchmark --script urdu-arabic --format html
+```
+
 Sample leaderboard from the generated benchmark:
 
 ```text
@@ -199,14 +206,20 @@ The JSON report includes `engines` (ranked per-engine metrics plus `rank`, `engi
 
 ## Report formats
 
-Use `--format text|json|csv|markdown` for single evaluations and `--compare` leaderboards. The default remains `text`, and `--json` continues to work as before.
+Use `--format text|json|csv|markdown|html` for single evaluations, `--compare` leaderboards, and `--compare-dir` folders. The default remains `text`, and `--json` continues to work as before.
 
 ```sh
 python ocrcheck.py examples/reference.txt examples/prediction.txt --format markdown
 python ocrcheck.py examples/reference.txt examples/prediction.txt --format csv
+python ocrcheck.py examples/reference.txt examples/prediction.txt --format html
+python ocrcheck.py --demo --format html
 python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format markdown
 python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format csv
+python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format html
+python ocrcheck.py --compare-dir benchmark --format html
 ```
+
+HTML output is a self-contained HTML5 document with inline CSS only, no JavaScript and no external assets. It escapes filenames, labels, and character diagnostics, shows metadata and summary cards plus a top character errors table for single evaluations, and renders the ranked compare leaderboard with color-coded CER badges (green `<5%`, yellow `5%–20%`, red `>=20%`).
 
 Markdown output is a compact GitHub-flavored table. Single-evaluation markdown has `Metric` and `Value` columns; compare markdown has the same ranked leaderboard columns as the text output:
 

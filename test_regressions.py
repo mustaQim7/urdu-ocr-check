@@ -736,6 +736,229 @@ class FileTests(unittest.TestCase):
         self.assertEqual(rows_md[0][7], "urdu-arabic")
         self.assertIn("strip_kashida", rows_md[0][8])
 
+    def test_cli_format_html_single_and_demo(self):
+        self.ref.write_text("cat\n", encoding="utf-8")
+        self.pred.write_text("\n", encoding="utf-8")
+        out = self.call(self.ref, self.pred, "--format", "html")
+        self.assertTrue(out.startswith("<!DOCTYPE html>"))
+        self.assertIn('<html lang="en">', out)
+        self.assertIn('<meta charset="utf-8">', out)
+        self.assertIn("<style>", out)
+        self.assertIn("</style>", out)
+        self.assertIn("</html>", out)
+        self.assertNotIn("<script", out.lower())
+        self.assertNotIn("<link", out.lower())
+        self.assertNotIn("http://", out)
+        self.assertNotIn("https://", out)
+        self.assertIn("<h1>OCR Evaluation Report</h1>", out)
+        self.assertIn("Version</dt><dd>0.6.0</dd>", out)
+        self.assertIn("Script / preset</dt><dd>raw</dd>", out)
+        self.assertIn("Normalization options</dt><dd>", out)
+        for label in ("CER", "WER", "Exact Lines", "Blank Lines",
+                      "Substitutions", "Deletions", "Insertions"):
+            self.assertIn(f'<div class="card-label">{label}</div>', out)
+        self.assertIn("100.00%", out)
+        self.assertIn("<h2>Top Character Errors</h2>", out)
+        self.assertIn("&lt;empty&gt;", out)
+        self.assertNotIn("<empty>", out)
+
+        demo = self.call("--demo", "--format", "html")
+        self.assertTrue(demo.startswith("<!DOCTYPE html>"))
+        self.assertIn("37.50%", demo)
+        self.assertIn("&lt;empty&gt;", demo)
+
+    def test_cli_format_html_compare_escaping_badges_metadata(self):
+        self.ref.write_text("abcdefghijklmnopqrstu\n", encoding="utf-8")
+        raw_tag = "<script>&" if os.name != "nt" else "&"
+        escaped_tag = "&lt;script&gt;&amp;" if os.name != "nt" else "&amp;"
+        green = self.ref.parent / f"a_{raw_tag}.txt"
+        yellow = self.ref.parent / f"b_{raw_tag}.txt"
+        red = self.ref.parent / f"c_{raw_tag}.txt"
+        green.write_text("abcdefghijklmnopqrstX\n", encoding="utf-8")
+        yellow.write_text("abcdefghijklmnopqrsXY\n", encoding="utf-8")
+        red.write_text("abcdefghijklmnopXXXXX\n", encoding="utf-8")
+        out = self.call(
+            self.ref, "--compare", green, yellow, red,
+            "--script", "urdu-arabic", "--format", "html",
+        )
+        self.assertTrue(out.startswith("<!DOCTYPE html>"))
+        self.assertIn("<h1>OCR Engine Comparison</h1>", out)
+        self.assertIn("Leaderboard", out)
+        self.assertIn("Version</dt><dd>0.6.0</dd>", out)
+        self.assertIn("Script / preset</dt><dd>urdu-arabic</dd>", out)
+        self.assertIn("strip_kashida", out)
+        self.assertIn("Normalization options", out)
+        self.assertNotIn("<script", out.lower())
+        self.assertIn(f"<td>a_{escaped_tag}.txt</td>", out)
+        self.assertIn(f"<td>b_{escaped_tag}.txt</td>", out)
+        self.assertIn(f"<td>c_{escaped_tag}.txt</td>", out)
+        self.assertNotIn(f"<td>a_{raw_tag}.txt</td>", out)
+        self.assertIn(
+            f'<td>a_{escaped_tag}.txt</td>'
+            '<td><span class="badge badge-green">4.76%</span></td>',
+            out,
+        )
+        self.assertIn(
+            f'<td>b_{escaped_tag}.txt</td>'
+            '<td><span class="badge badge-yellow">9.52%</span></td>',
+            out,
+        )
+        self.assertIn(
+            f'<td>c_{escaped_tag}.txt</td>'
+            '<td><span class="badge badge-red">23.81%</span></td>',
+            out,
+        )
+
+    def test_cli_compare_dir_valid_sorted_formats_and_normalization(self):
+        folder = self.ref.parent / "compare-dir"
+        predictions = folder / "predictions"
+        predictions.mkdir(parents=True)
+        (folder / "reference.txt").write_text("same\n", encoding="utf-8")
+        for name, content in (
+            ("zeta.txt", "same\n"),
+            ("middle.txt", "diff\n"),
+            ("alpha.txt", "same\n"),
+        ):
+            (predictions / name).write_text(content, encoding="utf-8")
+
+        first_json = self.call("--compare-dir", folder, "--json")
+        second_json = self.call("--compare-dir", folder, "--json")
+        self.assertEqual(first_json, second_json)
+        report = json.loads(first_json)
+        self.assertEqual(report["mode"], "compare")
+        self.assertEqual(report["version"], "0.6.0")
+        self.assertEqual(report["script"], "raw")
+        self.assertEqual(report["winner"], "alpha.txt")
+        self.assertEqual(report["ranking"], ["alpha.txt", "zeta.txt", "middle.txt"])
+        explicit_format = json.loads(
+            self.call("--compare-dir", folder, "--format", "json")
+        )
+        self.assertEqual(report, explicit_format)
+
+        text = self.call("--compare-dir", folder, "--format", "text")
+        self.assertIn("Comparison | Mode raw | Lines 1", text)
+        self.assertIn("alpha.txt", text)
+        self.assertIn("zeta.txt", text)
+        self.assertIn("middle.txt", text)
+
+        csv_out = self.call("--compare-dir", folder, "--format", "csv")
+        rows = list(csv.reader(io.StringIO(csv_out)))
+        self.assertEqual(rows[0][0], "rank")
+        self.assertEqual(rows[0][1], "engine")
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([row[1] for row in rows[1:]],
+                         ["alpha.txt", "zeta.txt", "middle.txt"])
+
+        markdown = self.call("--compare-dir", folder, "--format", "markdown")
+        self.assertTrue(markdown.startswith(
+            "| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | "
+            "Char Edits | Script | Effective normalization |"
+        ))
+        self.assertIn("| alpha.txt |", markdown)
+        self.assertIn("| middle.txt |", markdown)
+
+        html_out = self.call("--compare-dir", folder, "--format", "html")
+        self.assertTrue(html_out.startswith("<!DOCTYPE html>"))
+        self.assertIn("OCR Engine Comparison", html_out)
+        self.assertIn("badge-green", html_out)
+        self.assertIn("badge-red", html_out)
+        self.assertIn("alpha.txt", html_out)
+
+        norm = self.ref.parent / "compare-dir-norm"
+        norm_predictions = norm / "predictions"
+        norm_predictions.mkdir(parents=True)
+        (norm / "reference.txt").write_text("کتاب\n", encoding="utf-8")
+        (norm_predictions / "urdu.txt").write_text("کتاب\n", encoding="utf-8")
+        (norm_predictions / "arabic.txt").write_text("كتاب\n", encoding="utf-8")
+        raw = json.loads(self.call("--compare-dir", norm, "--json"))
+        raw_by_name = {entry["engine"]: entry for entry in raw["engines"]}
+        self.assertEqual(raw["script"], "raw")
+        self.assertEqual(raw_by_name["urdu.txt"]["cer"], 0)
+        self.assertGreater(raw_by_name["arabic.txt"]["cer"], 0)
+
+        preset = json.loads(self.call(
+            "--compare-dir", norm, "--preset", "urdu-arabic", "--json",
+        ))
+        self.assertEqual(preset["script"], "urdu-arabic")
+        self.assertTrue(preset["normalization_options"]["normalize_arabic_urdu"])
+        self.assertTrue(preset["normalization_options"]["strip_kashida"])
+        self.assertTrue(all(entry["cer"] == 0 for entry in preset["engines"]))
+        self.assertEqual(preset["ranking"], ["arabic.txt", "urdu.txt"])
+
+        override = json.loads(self.call(
+            "--compare-dir", norm, "--script", "urdu-arabic",
+            "--no-normalize-arabic-urdu", "--json",
+        ))
+        self.assertFalse(override["normalization_options"]["normalize_arabic_urdu"])
+        self.assertTrue(override["normalization_options"]["strip_kashida"])
+        override_by_name = {entry["engine"]: entry for entry in override["engines"]}
+        self.assertGreater(override_by_name["arabic.txt"]["cer"], 0)
+
+        flag = json.loads(self.call(
+            "--compare-dir", norm, "--strip-kashida", "--json",
+        ))
+        self.assertEqual(flag["script"], "raw")
+        self.assertTrue(flag["normalization_options"]["strip_kashida"])
+        self.assertEqual(flag["normalization"], "raw+strip_kashida")
+
+        html_preset = self.call(
+            "--compare-dir", norm, "--script", "urdu-arabic", "--format", "html",
+        )
+        self.assertIn("Script / preset</dt><dd>urdu-arabic</dd>", html_preset)
+        self.assertIn("strip_kashida", html_preset)
+
+    def test_cli_compare_dir_errors_and_conflicts(self):
+        base = self.ref.parent / "compare-dir-errors"
+        base.mkdir()
+
+        error = self.call("--compare-dir", base / "missing", code=2)
+        self.assertIn("does not exist", error)
+        error.encode("cp1252")
+
+        no_reference = base / "no-reference"
+        (no_reference / "predictions").mkdir(parents=True)
+        error = self.call("--compare-dir", no_reference, code=2)
+        self.assertIn("reference.txt", error)
+        error.encode("cp1252")
+
+        no_predictions = base / "no-predictions"
+        no_predictions.mkdir()
+        (no_predictions / "reference.txt").write_text("x\n", encoding="utf-8")
+        error = self.call("--compare-dir", no_predictions, code=2)
+        self.assertIn("predictions", error)
+
+        empty = base / "empty"
+        (empty / "predictions").mkdir(parents=True)
+        (empty / "reference.txt").write_text("x\n", encoding="utf-8")
+        (empty / "predictions" / "ignore.md").write_text("x\n", encoding="utf-8")
+        error = self.call("--compare-dir", empty, code=2)
+        self.assertIn("no .txt prediction", error)
+
+        invalid = base / "invalid"
+        (invalid / "predictions").mkdir(parents=True)
+        (invalid / "reference.txt").write_text("x\n", encoding="utf-8")
+        (invalid / "predictions" / "bad.txt").write_bytes(b"\xff")
+        error = self.call("--compare-dir", invalid, code=2)
+        self.assertIn("UTF-8", error)
+        self.assertNotIn(str(invalid), error)
+
+        error = self.call("--compare-dir", base, "--compare", code=2)
+        self.assertIn("--compare-dir", error)
+        self.assertIn("--compare", error)
+        error = self.call(
+            "--compare-dir", base, "--generate-benchmark", base / "out", code=2,
+        )
+        self.assertIn("--compare-dir", error)
+        self.assertIn("--generate-benchmark", error)
+        error = self.call("--compare-dir", base, "--demo", code=2)
+        self.assertIn("--compare-dir", error)
+        error = self.call("--compare-dir", base, self.ref, code=2)
+        self.assertIn("--compare-dir", error)
+        error = self.call(
+            "--compare-dir", base, "--json", "--format", "html", code=2,
+        )
+        self.assertIn("--json", error)
+
     def test_help_is_safe_with_non_ascii_program_path(self):
         from unittest.mock import patch
         with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
@@ -749,6 +972,7 @@ class FileTests(unittest.TestCase):
                          "--normalize-presentation-forms",
                          "--normalize-devanagari-punctuation", "--format",
                          "--script", "--preset", "--no-strip-kashida",
-                         "--compare", "--generate-benchmark"):
+                         "--compare", "--compare-dir", "--generate-benchmark",
+                         "text,json,csv,markdown,html"):
                 self.assertIn(flag, help_text)
             help_text.encode("cp1252")

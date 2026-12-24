@@ -1,6 +1,7 @@
 """Run with python -m unittest -v inside the extracted project."""
 import io
 import json
+import os
 import random
 import tempfile
 import unittest
@@ -8,7 +9,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from itertools import product
 from pathlib import Path
 
-from ocrcheck import compare, distance, evaluate, main
+from ocrcheck import (
+    _cer_badge_class,
+    _compare_dir_inputs,
+    compare,
+    distance,
+    evaluate,
+    main,
+)
 
 
 class Check(unittest.TestCase):
@@ -96,6 +104,120 @@ class Check(unittest.TestCase):
         demo, sample = map(json.loads, output.getvalue().splitlines())
         self.assertEqual(demo, sample)
         self.assertEqual((sample["cer"], sample["wer"], sample["blank"]), (.375, .75, 1))
+
+    def test_html_single_and_demo_structure_and_escaping(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ref, pred = Path(folder) / "ref.txt", Path(folder) / "pred.txt"
+            ref.write_text("cat\n", encoding="utf-8")
+            pred.write_text("cut\n", encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                main([str(ref), str(pred), "--format", "html"])
+            html_out = output.getvalue()
+        self.assertTrue(html_out.startswith("<!DOCTYPE html>"))
+        self.assertIn('<html lang="en">', html_out)
+        self.assertIn("<style>", html_out)
+        self.assertIn("</style>", html_out)
+        self.assertIn("</html>", html_out)
+        self.assertNotIn("<script", html_out.lower())
+        self.assertNotIn("<link", html_out.lower())
+        self.assertNotIn("http://", html_out)
+        self.assertNotIn("https://", html_out)
+        self.assertIn("Metadata", html_out)
+        self.assertIn("Version", html_out)
+        self.assertIn("0.6.0", html_out)
+        self.assertIn("Script / preset", html_out)
+        self.assertIn("Normalization options", html_out)
+        self.assertIn("Summary", html_out)
+        for label in ("CER", "WER", "Exact Lines", "Blank Lines",
+                      "Substitutions", "Deletions", "Insertions"):
+            self.assertIn(label, html_out)
+        self.assertIn("Top Character Errors", html_out)
+        self.assertIn("&#x27;a&#x27;", html_out)
+        self.assertIn("&#x27;u&#x27;", html_out)
+
+        demo = io.StringIO()
+        with redirect_stdout(demo):
+            main(["--demo", "--format", "html"])
+        demo_html = demo.getvalue()
+        self.assertTrue(demo_html.startswith("<!DOCTYPE html>"))
+        self.assertIn("37.50%", demo_html)
+        self.assertIn("&lt;empty&gt;", demo_html)
+        self.assertNotIn("<empty>", demo_html)
+
+    def test_html_badge_thresholds_and_compare_escaping(self):
+        self.assertEqual(_cer_badge_class(None), "badge-neutral")
+        self.assertEqual(_cer_badge_class(0), "badge-green")
+        self.assertEqual(_cer_badge_class(0.0499), "badge-green")
+        self.assertEqual(_cer_badge_class(0.05), "badge-yellow")
+        self.assertEqual(_cer_badge_class(0.1999), "badge-yellow")
+        self.assertEqual(_cer_badge_class(0.20), "badge-red")
+        self.assertEqual(_cer_badge_class(1), "badge-red")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ref = root / "ref.txt"
+            ref.write_text("abcdefghijklmnopqrstu\n", encoding="utf-8")
+            raw_tag = "<&>" if os.name != "nt" else "&"
+            escaped_tag = "&lt;&amp;&gt;" if os.name != "nt" else "&amp;"
+            green = root / f"a_{raw_tag}.txt"
+            yellow = root / f"b_{raw_tag}.txt"
+            red = root / f"c_{raw_tag}.txt"
+            green.write_text("abcdefghijklmnopqrstX\n", encoding="utf-8")
+            yellow.write_text("abcdefghijklmnopqrsXY\n", encoding="utf-8")
+            red.write_text("abcdefghijklmnopXXXXX\n", encoding="utf-8")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                main([
+                    str(ref), "--compare", str(green), str(yellow), str(red),
+                    "--script", "urdu-arabic", "--format", "html",
+                ])
+            html_out = output.getvalue()
+        self.assertIn("OCR Engine Comparison", html_out)
+        self.assertIn("Leaderboard", html_out)
+        self.assertIn("urdu-arabic", html_out)
+        self.assertIn("strip_kashida", html_out)
+        self.assertIn(f"a_{escaped_tag}.txt", html_out)
+        self.assertIn(f"b_{escaped_tag}.txt", html_out)
+        self.assertIn(f"c_{escaped_tag}.txt", html_out)
+        self.assertNotIn(f"a_{raw_tag}.txt", html_out)
+        self.assertIn('class="badge badge-green">4.76%</span>', html_out)
+        self.assertIn('class="badge badge-yellow">9.52%</span>', html_out)
+        self.assertIn('class="badge badge-red">23.81%</span>', html_out)
+
+    def test_compare_dir_inputs_sorted_and_validated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "case"
+            predictions = root / "predictions"
+            predictions.mkdir(parents=True)
+            (root / "reference.txt").write_text("line\n", encoding="utf-8")
+            for name in ("zeta.txt", "alpha.txt", "middle.txt"):
+                (predictions / name).write_text("line\n", encoding="utf-8")
+            (predictions / "ignore.md").write_text("ignored\n", encoding="utf-8")
+            (predictions / "folder.txt").mkdir()
+            reference, paths = _compare_dir_inputs(root)
+            self.assertEqual(reference, root / "reference.txt")
+            self.assertEqual([path.name for path in paths],
+                             ["alpha.txt", "middle.txt", "zeta.txt"])
+
+            with self.assertRaisesRegex(ValueError, "does not exist"):
+                _compare_dir_inputs(Path(folder) / "missing")
+
+            no_ref = Path(folder) / "no_ref"
+            (no_ref / "predictions").mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "reference.txt"):
+                _compare_dir_inputs(no_ref)
+
+            no_predictions = Path(folder) / "no_predictions"
+            no_predictions.mkdir()
+            (no_predictions / "reference.txt").write_text("line\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "predictions"):
+                _compare_dir_inputs(no_predictions)
+
+            empty = Path(folder) / "empty"
+            (empty / "predictions").mkdir(parents=True)
+            (empty / "reference.txt").write_text("line\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "no \\.txt prediction"):
+                _compare_dir_inputs(empty)
 
     def test_diagnostic_cap_does_not_cap_scores(self):
         result = evaluate(["ی"] * 25, ["ي"] * 25)

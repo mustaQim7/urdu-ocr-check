@@ -1,6 +1,7 @@
 """Offline OCR evaluation on aligned lines of UTF-8 text."""
 import argparse
 import csv
+import html
 import io
 import json
 import sys
@@ -675,6 +676,26 @@ def _file_lines(stack, path, label):
         raise ValueError(f"Cannot read {label} file ({error.strerror}).") from None
 
 
+def _compare_dir_inputs(directory):
+    """Return reference.txt and sorted prediction paths from a benchmark folder."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise ValueError("Comparison directory does not exist or is not a directory.")
+    reference = root / "reference.txt"
+    if not reference.is_file():
+        raise ValueError("Comparison directory is missing reference.txt.")
+    predictions = root / "predictions"
+    if not predictions.is_dir():
+        raise ValueError("Comparison directory is missing the predictions directory.")
+    paths = sorted(
+        (path for path in predictions.glob("*.txt") if path.is_file()),
+        key=lambda path: path.name,
+    )
+    if not paths:
+        raise ValueError("Comparison directory has no .txt prediction files in predictions directory.")
+    return reference, paths
+
+
 def percentage(value):
     return "n/a" if value is None else f"{value:.2%}"
 
@@ -797,6 +818,255 @@ def _print_compare_markdown(report):
         print("| " + " | ".join(_markdown_cell(cell) for cell in cells) + " |")
 
 
+def _html_escape(value):
+    return html.escape(str(value), quote=True)
+
+
+def _cer_badge_class(cer):
+    if cer is None:
+        return "badge-neutral"
+    if cer < 0.05:
+        return "badge-green"
+    if cer < 0.20:
+        return "badge-yellow"
+    return "badge-red"
+
+
+_HTML_CSS = """
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 24px;
+  background: #f3f4f6;
+  color: #111827;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  line-height: 1.5;
+}
+main.report { max-width: 1080px; margin: 0 auto; }
+header { margin-bottom: 20px; }
+h1 { margin: 0 0 4px; font-size: 1.8rem; }
+h2 { margin: 0 0 12px; font-size: 1.15rem; }
+.subtitle { margin: 0; color: #4b5563; }
+section {
+  margin: 0 0 20px;
+  padding: 18px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  margin: 0;
+}
+dt { color: #4b5563; font-weight: 600; }
+dd { margin: 0; overflow-wrap: anywhere; }
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 12px;
+}
+.card {
+  padding: 14px;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+.card-label { color: #4b5563; font-size: 0.82rem; font-weight: 600; }
+.card-value { margin-top: 4px; font-size: 1.35rem; font-weight: 700; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.94rem; }
+th, td {
+  padding: 9px 11px;
+  border-bottom: 1px solid #e5e7eb;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+th { background: #f9fafb; color: #374151; font-weight: 700; }
+tbody tr:last-child td { border-bottom: 0; }
+.badge {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.badge-green { background: #dcfce7; color: #166534; }
+.badge-yellow { background: #fef9c3; color: #854d0e; }
+.badge-red { background: #fee2e2; color: #991b1b; }
+.badge-neutral { background: #e5e7eb; color: #374151; }
+""".strip()
+
+
+def _html_document(title, body):
+    return (
+        "<!DOCTYPE html>\n"
+        "<html lang=\"en\">\n"
+        "<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        f"<title>{_html_escape(title)}</title>\n"
+        "<style>\n"
+        f"{_HTML_CSS}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        "<main class=\"report\">\n"
+        f"{body}\n"
+        "</main>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def _html_metadata(rows):
+    items = "\n".join(
+        f"<dt>{_html_escape(label)}</dt><dd>{_html_escape(value)}</dd>"
+        for label, value in rows
+    )
+    return (
+        "<section class=\"metadata\" aria-label=\"Metadata\">\n"
+        "<h2>Metadata</h2>\n"
+        f"<dl>\n{items}\n</dl>\n"
+        "</section>\n"
+    )
+
+
+def _html_cards(cards):
+    items = "\n".join(
+        "<div class=\"card\">"
+        f"<div class=\"card-label\">{_html_escape(label)}</div>"
+        f"<div class=\"card-value\">{_html_escape(value)}</div>"
+        "</div>"
+        for label, value in cards
+    )
+    return (
+        "<section class=\"summary\" aria-label=\"Summary\">\n"
+        "<h2>Summary</h2>\n"
+        f"<div class=\"card-grid\">\n{items}\n</div>\n"
+        "</section>\n"
+    )
+
+
+def _html_report_metadata(report):
+    return (
+        ("Version", report["version"]),
+        ("Script / preset", report["script"]),
+        ("Normalization mode", report["normalization"]),
+        ("Effective normalization",
+         _normalization_options_text(report["normalization_options"])),
+        ("Normalization options", _normalization_options_json(report["normalization_options"])),
+        ("Unicode version", report["unicode_version"]),
+    )
+
+
+def _print_report_html(report):
+    counts = report["char_error_counts"]
+    cards = (
+        ("CER", percentage(report["cer"])),
+        ("WER", percentage(report["wer"])),
+        ("Exact Lines", report["exact"]),
+        ("Blank Lines", report["blank"]),
+        ("Substitutions", counts["substitutions"]),
+        ("Deletions", counts["deletions"]),
+        ("Insertions", counts["insertions"]),
+    )
+    if report["top_char_errors"]:
+        error_rows = "\n".join(
+            "<tr>"
+            f"<td>{_html_escape(item['op'])}</td>"
+            f"<td>{_html_escape(_format_char(item['ref']))}</td>"
+            f"<td>{_html_escape(_format_char(item['pred']))}</td>"
+            f"<td>{_html_escape(item['count'])}</td>"
+            "</tr>"
+            for item in report["top_char_errors"]
+        )
+    else:
+        error_rows = "<tr><td colspan=\"4\">No character errors.</td></tr>"
+    body = (
+        "<header>\n"
+        "<h1>OCR Evaluation Report</h1>\n"
+        "<p class=\"subtitle\">Offline Urdu-first and multilingual OCR evaluation</p>\n"
+        "</header>\n"
+        + _html_metadata(_html_report_metadata(report))
+        + _html_cards(cards)
+        + "<section class=\"errors\" aria-label=\"Top character errors\">\n"
+        "<h2>Top Character Errors</h2>\n"
+        "<div class=\"table-wrap\">\n"
+        "<table>\n"
+        "<thead><tr><th>Operation</th><th>Reference</th>"
+        "<th>Prediction</th><th>Count</th></tr></thead>\n"
+        f"<tbody>\n{error_rows}\n</tbody>\n"
+        "</table>\n"
+        "</div>\n"
+        "</section>"
+    )
+    title = f"Urdu OCR Check {report['version']} - OCR Evaluation Report"
+    sys.stdout.write(_html_document(title, body))
+
+
+def _print_compare_html(report):
+    metadata = list(_html_report_metadata(report)) + [
+        ("Lines", report["lines"]),
+        ("Winner", report["winner"]),
+    ]
+    rows = []
+    for engine in report["engines"]:
+        counts = engine["char_error_counts"]
+        badge = _cer_badge_class(engine["cer"])
+        rows.append(
+            "<tr>"
+            f"<td>{_html_escape(engine['rank'])}</td>"
+            f"<td>{_html_escape(engine['engine'])}</td>"
+            f"<td><span class=\"badge {badge}\">"
+            f"{_html_escape(percentage(engine['cer']))}</span></td>"
+            f"<td>{_html_escape(percentage(engine['wer']))}</td>"
+            f"<td>{_html_escape(engine['exact'])}</td>"
+            f"<td>{_html_escape(engine['blank'])}</td>"
+            f"<td>{_html_escape(engine['char_edits'])}</td>"
+            f"<td>{_html_escape(counts['substitutions'])}</td>"
+            f"<td>{_html_escape(counts['deletions'])}</td>"
+            f"<td>{_html_escape(counts['insertions'])}</td>"
+            "</tr>"
+        )
+    body = (
+        "<header>\n"
+        "<h1>OCR Engine Comparison</h1>\n"
+        "<p class=\"subtitle\">Ranked leaderboard by character error rate</p>\n"
+        "</header>\n"
+        + _html_metadata(metadata)
+        + "<section class=\"leaderboard\" aria-label=\"Leaderboard\">\n"
+        "<h2>Leaderboard</h2>\n"
+        "<div class=\"table-wrap\">\n"
+        "<table>\n"
+        "<thead><tr><th>Rank</th><th>Engine filename</th><th>CER</th><th>WER</th>"
+        "<th>Exact Lines</th><th>Blank Lines</th><th>Char Edits</th>"
+        "<th>Substitutions</th><th>Deletions</th><th>Insertions</th></tr></thead>\n"
+        f"<tbody>\n{chr(10).join(rows)}\n</tbody>\n"
+        "</table>\n"
+        "</div>\n"
+        "</section>"
+    )
+    title = f"Urdu OCR Check {report['version']} - OCR Engine Comparison"
+    sys.stdout.write(_html_document(title, body))
+
+
+def _print_compare_output(report, output_format):
+    if output_format == "json":
+        print(json.dumps(report, ensure_ascii=True, allow_nan=False))
+    elif output_format == "csv":
+        _print_compare_csv(report)
+    elif output_format == "markdown":
+        _print_compare_markdown(report)
+    elif output_format == "html":
+        _print_compare_html(report)
+    else:
+        _print_leaderboard(report)
+
+
 def _print_leaderboard(report):
     headers = (
         "Rank", "Engine filename", "CER", "WER",
@@ -841,6 +1111,12 @@ def main(argv=None):
     parser.add_argument(
         "--compare", action="store_true",
         help="Compare prediction engines against one reference file",
+    )
+    parser.add_argument(
+        "--compare-dir", metavar="DIR",
+        help=(
+            "Compare all .txt files in DIR/predictions against DIR/reference.txt"
+        ),
     )
     parser.add_argument(
         "--generate-benchmark", metavar="DIR",
@@ -900,8 +1176,8 @@ def main(argv=None):
         "Map Devanagari danda/double danda and abbreviation sign to ASCII punctuation",
     )
     parser.add_argument(
-        "--format", choices=("text", "json", "csv", "markdown"), default=None,
-        help="Report format: text, json, csv, or markdown (default: text)",
+        "--format", choices=("text", "json", "csv", "markdown", "html"), default=None,
+        help="Report format: text, json, csv, markdown, or html (default: text)",
     )
     parser.add_argument("--json", action="store_true", help="Return JSON with rates as ratios")
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -920,10 +1196,11 @@ def main(argv=None):
         parser.error("--json cannot be combined with --format " + args.format)
     output_format = args.format or ("json" if args.json else "text")
     if args.generate_benchmark is not None:
-        if args.demo or args.compare or args.files or args.script is not None:
+        if (args.demo or args.compare or args.compare_dir is not None
+                or args.files or args.script is not None):
             parser.error(
                 "--generate-benchmark cannot be combined with files, --demo, "
-                "--compare, or --script"
+                "--compare, --compare-dir, or --script"
             )
         if output_format not in ("text", "json"):
             parser.error("--generate-benchmark supports only text or JSON output")
@@ -943,6 +1220,13 @@ def main(argv=None):
         return
     if args.demo and args.files:
         parser.error("--demo does not take files")
+    if args.compare_dir is not None:
+        if args.compare:
+            parser.error("--compare-dir cannot be combined with --compare")
+        if args.demo:
+            parser.error("--compare-dir cannot be combined with --demo")
+        if args.files:
+            parser.error("--compare-dir does not take positional files")
     norm_kwargs = {
         "script": args.script or "raw",
         "nfc": args.nfc,
@@ -955,6 +1239,20 @@ def main(argv=None):
         "normalize_presentation_forms": args.normalize_presentation_forms,
         "normalize_devanagari_punctuation": args.normalize_devanagari_punctuation,
     }
+    if args.compare_dir is not None:
+        try:
+            reference_path, prediction_paths = _compare_dir_inputs(args.compare_dir)
+            with ExitStack() as stack:
+                ref = list(_file_lines(stack, reference_path, "reference"))
+                engines = [
+                    (path.name, _file_lines(stack, path, "prediction"))
+                    for path in prediction_paths
+                ]
+                report = compare(ref, engines, **norm_kwargs)
+        except (TypeError, ValueError) as error:
+            parser.error(str(error))
+        _print_compare_output(report, output_format)
+        return
     if args.compare:
         if args.demo:
             parser.error("--compare does not take --demo")
@@ -974,14 +1272,7 @@ def main(argv=None):
                 report = compare(ref, engines, **norm_kwargs)
         except (TypeError, ValueError) as error:
             parser.error(str(error))
-        if output_format == "json":
-            print(json.dumps(report, ensure_ascii=True, allow_nan=False))
-        elif output_format == "csv":
-            _print_compare_csv(report)
-        elif output_format == "markdown":
-            _print_compare_markdown(report)
-        else:
-            _print_leaderboard(report)
+        _print_compare_output(report, output_format)
         return
     if args.demo:
         report = evaluate(*DEMO, **norm_kwargs)
@@ -995,7 +1286,7 @@ def main(argv=None):
             parser.error(str(error))
     else:
         parser.error(
-            "Use --demo, --compare, --generate-benchmark DIR, "
+            "Use --demo, --compare, --compare-dir DIR, --generate-benchmark DIR, "
             "or give two files in order (reference, prediction)."
         )
     if output_format == "json":
@@ -1006,6 +1297,9 @@ def main(argv=None):
         return
     if output_format == "markdown":
         _print_report_markdown(report)
+        return
+    if output_format == "html":
+        _print_report_html(report)
         return
     if args.demo:
         print("Demo | invented text pairs")
