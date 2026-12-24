@@ -1,5 +1,11 @@
 # Changes
 
+## 0.6.0 (2026-12-24)
+
+- Add multilingual script presets via `--script`/`--preset` and `script=` on `evaluate()` and `compare()`: `raw` (default, v0.5.0-compatible), `urdu-arabic` (Urdu-first default bundle), `arabic` (safe Arabic normalization without Urdu kaf/yeh remapping), `devanagari`, `latin`, and `universal`. Individual normalization flags combine with presets, Python flags accept `None`/`True`/`False` overrides, and CLI `--no-*` switches disable preset defaults.
+- Add Devanagari danda/double-danda and abbreviation-sign punctuation normalization (`--normalize-devanagari-punctuation`).
+- Report active `script` and effective `normalization_options` in text, JSON, CSV, and Markdown output while preserving legacy raw-mode metrics and fields.
+
 ## 0.5.0 (2026-12-24)
 
 - Add opt-in deep Urdu normalization flags `--strip-kashida` (`strip_kashida`), `--strip-invisible` (`strip_invisible`), and `--normalize-presentation-forms` (`normalize_presentation_forms`) to the CLI, `evaluate()`, and `compare()`. Default raw scoring remains identical to v0.4.0.

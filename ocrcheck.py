@@ -12,7 +12,7 @@ from functools import lru_cache
 from itertools import chain, zip_longest
 from pathlib import Path
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 # For diagnostics only. Do not use these mappings to compute default error rates.
 VARIANTS = str.maketrans({"ك": "ک", "ي": "ی"})
@@ -75,6 +75,73 @@ def _build_presentation_map():
 
 
 PRESENTATION_MAP = _build_presentation_map()
+DEVANAGARI_PUNCTUATION_MAP = str.maketrans({
+    "\u0964": ".",   # Devanagari danda
+    "\u0965": "..",  # Devanagari double danda
+    "\u0970": ".",   # Devanagari abbreviation sign
+})
+NORMALIZATION_KEYS = (
+    "nfc",
+    "normalize_arabic_urdu",
+    "strip_diacritics",
+    "normalize_punctuation",
+    "normalize_digits",
+    "strip_kashida",
+    "strip_invisible",
+    "normalize_presentation_forms",
+    "normalize_devanagari_punctuation",
+)
+_RAW_NORMALIZATION = {key: False for key in NORMALIZATION_KEYS}
+SCRIPT_PRESETS = {
+    "raw": {},
+    "urdu-arabic": {
+        "normalize_arabic_urdu": True,
+        "strip_diacritics": True,
+        "strip_kashida": True,
+        "strip_invisible": True,
+        "normalize_presentation_forms": True,
+    },
+    "arabic": {
+        "strip_diacritics": True,
+        "strip_kashida": True,
+        "strip_invisible": True,
+        "normalize_presentation_forms": True,
+    },
+    "devanagari": {
+        "nfc": True,
+        "normalize_punctuation": True,
+        "normalize_devanagari_punctuation": True,
+        "strip_invisible": True,
+    },
+    "latin": {
+        "nfc": True,
+        "normalize_punctuation": True,
+        "strip_invisible": True,
+    },
+    "universal": {
+        "nfc": True,
+        "normalize_punctuation": True,
+        "strip_invisible": True,
+        "normalize_presentation_forms": True,
+    },
+}
+
+
+def _resolve_normalization(script, options):
+    if not isinstance(script, str) or script not in SCRIPT_PRESETS:
+        supported = ", ".join(SCRIPT_PRESETS)
+        raise ValueError(
+            f"Unknown script preset: {script!r}. Supported presets: {supported}."
+        )
+    resolved = dict(_RAW_NORMALIZATION)
+    resolved.update(SCRIPT_PRESETS[script])
+    for key in NORMALIZATION_KEYS:
+        value = options.get(key)
+        if value is not None:
+            resolved[key] = bool(value)
+    return resolved
+
+
 DEMO = (["کتاب", "میرا نام", "پانی"], ["كتاب", "میرا کام", ""])
 LIMIT = 10
 _DP_CELL_LIMIT = 4096
@@ -217,6 +284,7 @@ def _normalize_text(
     strip_kashida=False,
     strip_invisible=False,
     normalize_presentation_forms=False,
+    normalize_devanagari_punctuation=False,
 ):
     if normalize_presentation_forms:
         text = text.translate(PRESENTATION_MAP)
@@ -232,6 +300,8 @@ def _normalize_text(
         text = text.translate(ARABIC_URDU_MAP)
     if normalize_punctuation:
         text = text.translate(PUNCTUATION_MAP)
+    if normalize_devanagari_punctuation:
+        text = text.translate(DEVANAGARI_PUNCTUATION_MAP)
     if normalize_digits:
         text = text.translate(DIGITS_MAP)
     return text
@@ -247,6 +317,7 @@ def _normalization_mode(
     strip_kashida=False,
     strip_invisible=False,
     normalize_presentation_forms=False,
+    normalize_devanagari_punctuation=False,
 ):
     base = "NFC" if nfc else "raw"
     extras = []
@@ -264,6 +335,8 @@ def _normalization_mode(
         extras.append("strip_invisible")
     if normalize_presentation_forms:
         extras.append("presentation_forms")
+    if normalize_devanagari_punctuation:
+        extras.append("devanagari_punctuation")
     return "+".join([base, *extras])
 
 
@@ -361,21 +434,23 @@ def evaluate(
     ref,
     pred,
     *,
-    nfc=False,
-    normalize_arabic_urdu=False,
-    strip_diacritics=False,
-    normalize_punctuation=False,
-    normalize_digits=False,
-    strip_kashida=False,
-    strip_invisible=False,
-    normalize_presentation_forms=False,
+    script="raw",
+    nfc=None,
+    normalize_arabic_urdu=None,
+    strip_diacritics=None,
+    normalize_punctuation=None,
+    normalize_digits=None,
+    strip_kashida=None,
+    strip_invisible=None,
+    normalize_presentation_forms=None,
+    normalize_devanagari_punctuation=None,
 ):
     """Score two text strings or iterables of lines without line terminators."""
     chars = words = ce = we = exact = blank = count = 0
     substitutions = deletions = insertions = 0
     pair_counts = Counter()
     variants, controls, errors, blanks = [], [], [], []
-    norm_opts = {
+    norm_opts = _resolve_normalization(script, {
         "nfc": nfc,
         "normalize_arabic_urdu": normalize_arabic_urdu,
         "strip_diacritics": strip_diacritics,
@@ -384,7 +459,8 @@ def evaluate(
         "strip_kashida": strip_kashida,
         "strip_invisible": strip_invisible,
         "normalize_presentation_forms": normalize_presentation_forms,
-    }
+        "normalize_devanagari_punctuation": normalize_devanagari_punctuation,
+    })
     any_norm = any(norm_opts.values())
     missing = object()
     pairs = zip_longest(_as_lines(ref), _as_lines(pred), fillvalue=missing)
@@ -442,6 +518,7 @@ def evaluate(
     ]
     return {
         "version": __version__, "normalization": _normalization_mode(**norm_opts),
+        "script": script, "normalization_options": dict(norm_opts),
         "unicode_version": ud.unidata_version,
         "lines": count, "exact": exact, "blank": blank,
         "ref_chars": chars, "ref_words": words, "char_edits": ce, "word_edits": we,
@@ -461,16 +538,29 @@ def compare(
     reference_lines,
     engines,
     *,
-    nfc=False,
-    normalize_arabic_urdu=False,
-    strip_diacritics=False,
-    normalize_punctuation=False,
-    normalize_digits=False,
-    strip_kashida=False,
-    strip_invisible=False,
-    normalize_presentation_forms=False,
+    script="raw",
+    nfc=None,
+    normalize_arabic_urdu=None,
+    strip_diacritics=None,
+    normalize_punctuation=None,
+    normalize_digits=None,
+    strip_kashida=None,
+    strip_invisible=None,
+    normalize_presentation_forms=None,
+    normalize_devanagari_punctuation=None,
 ):
     """Rank multiple OCR engines against one reference by ascending CER."""
+    norm_opts = _resolve_normalization(script, {
+        "nfc": nfc,
+        "normalize_arabic_urdu": normalize_arabic_urdu,
+        "strip_diacritics": strip_diacritics,
+        "normalize_punctuation": normalize_punctuation,
+        "normalize_digits": normalize_digits,
+        "strip_kashida": strip_kashida,
+        "strip_invisible": strip_invisible,
+        "normalize_presentation_forms": normalize_presentation_forms,
+        "normalize_devanagari_punctuation": normalize_devanagari_punctuation,
+    })
     if isinstance(engines, Mapping):
         items = list(engines.items())
     else:
@@ -495,20 +585,10 @@ def compare(
             raise ValueError(f"Duplicate engine name: {name!r}.")
         seen.add(name)
     ref = list(_as_lines(reference_lines))
-    norm_opts = {
-        "nfc": nfc,
-        "normalize_arabic_urdu": normalize_arabic_urdu,
-        "strip_diacritics": strip_diacritics,
-        "normalize_punctuation": normalize_punctuation,
-        "normalize_digits": normalize_digits,
-        "strip_kashida": strip_kashida,
-        "strip_invisible": strip_invisible,
-        "normalize_presentation_forms": normalize_presentation_forms,
-    }
     entries = []
     for name, prediction in items:
         try:
-            report = evaluate(ref, prediction, **norm_opts)
+            report = evaluate(ref, prediction, script=script, **norm_opts)
         except ValueError as error:
             raise ValueError(f"Engine {name!r}: {error}") from None
         except TypeError as error:
@@ -536,6 +616,8 @@ def compare(
         "version": __version__,
         "mode": "compare",
         "normalization": _normalization_mode(**norm_opts),
+        "script": script,
+        "normalization_options": dict(norm_opts),
         "unicode_version": ud.unidata_version,
         "lines": entries[0]["lines"],
         "winner": ranking[0],
@@ -597,6 +679,15 @@ def percentage(value):
     return "n/a" if value is None else f"{value:.2%}"
 
 
+def _normalization_options_text(options):
+    enabled = [key for key in NORMALIZATION_KEYS if options.get(key)]
+    return ", ".join(enabled) if enabled else "none"
+
+
+def _normalization_options_json(options):
+    return json.dumps(options, ensure_ascii=True, separators=(",", ":"))
+
+
 def _top_char_errors_text(items):
     return ", ".join(
         f"{_format_char(item['ref'])}->{_format_char(item['pred'])} ({item['count']})"
@@ -607,10 +698,12 @@ def _top_char_errors_text(items):
 def _print_compare_csv(report):
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
+    options_json = _normalization_options_json(report["normalization_options"])
     writer.writerow([
         "rank", "engine", "lines", "cer", "wer", "exact", "blank",
         "ref_chars", "ref_words", "char_edits", "word_edits",
         "substitutions", "deletions", "insertions", "top_char_errors",
+        "script", "normalization_options",
     ])
     for engine in report["engines"]:
         counts = engine["char_error_counts"]
@@ -622,6 +715,7 @@ def _print_compare_csv(report):
             counts["substitutions"], counts["deletions"], counts["insertions"],
             json.dumps(engine["top_char_errors"], ensure_ascii=True,
                        separators=(",", ":")),
+            report["script"], options_json,
         ])
     sys.stdout.write(buffer.getvalue())
 
@@ -634,6 +728,7 @@ def _print_report_csv(report):
         "version", "normalization", "unicode_version", "lines", "exact", "blank",
         "ref_chars", "ref_words", "char_edits", "word_edits", "cer", "wer",
         "substitutions", "deletions", "insertions", "top_char_errors",
+        "script", "normalization_options",
     ])
     writer.writerow([
         report["version"], report["normalization"], report["unicode_version"],
@@ -643,6 +738,7 @@ def _print_report_csv(report):
         counts["substitutions"], counts["deletions"], counts["insertions"],
         json.dumps(report["top_char_errors"], ensure_ascii=True,
                    separators=(",", ":")),
+        report["script"], _normalization_options_json(report["normalization_options"]),
     ])
     sys.stdout.write(buffer.getvalue())
 
@@ -658,7 +754,10 @@ def _print_report_markdown(report):
     counts = report["char_error_counts"]
     rows = (
         ("Version", report["version"]),
+        ("Script", report["script"]),
         ("Normalization", report["normalization"]),
+        ("Effective normalization",
+         _normalization_options_text(report["normalization_options"])),
         ("Unicode version", report["unicode_version"]),
         ("Lines", report["lines"]),
         ("Exact lines", report["exact"]),
@@ -684,14 +783,16 @@ def _print_compare_markdown(report):
     headers = (
         "Rank", "Engine filename", "CER", "WER",
         "Exact Lines", "Blank Lines", "Char Edits",
+        "Script", "Effective normalization",
     )
+    options_text = _normalization_options_text(report["normalization_options"])
     print("| " + " | ".join(headers) + " |")
-    print("| ---: | :--- | ---: | ---: | ---: | ---: | ---: |")
+    print("| ---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |")
     for engine in report["engines"]:
         cells = (
             engine["rank"], engine["engine"], percentage(engine["cer"]),
             percentage(engine["wer"]), engine["exact"], engine["blank"],
-            engine["char_edits"],
+            engine["char_edits"], report["script"], options_text,
         )
         print("| " + " | ".join(_markdown_cell(cell) for cell in cells) + " |")
 
@@ -720,6 +821,11 @@ def _print_leaderboard(report):
             for index, cell in enumerate(cells)
         ).rstrip()
 
+    if report["script"] != "raw":
+        print(
+            f"Script {report['script']} | Effective normalization: "
+            f"{_normalization_options_text(report['normalization_options'])}"
+        )
     print(f"Comparison | Mode {report['normalization']} | Lines {report['lines']}")
     print(format_row(headers))
     print("  ".join("-" * width for width in widths))
@@ -740,34 +846,58 @@ def main(argv=None):
         "--generate-benchmark", metavar="DIR",
         help="Write deterministic synthetic benchmark files into DIR",
     )
-    parser.add_argument("--nfc", action="store_true", help="Apply Unicode NFC to both inputs")
     parser.add_argument(
-        "--normalize-arabic-urdu", action="store_true",
-        help="Map Arabic kaf/yeh/heh (U+0643/U+064A/U+0647) to Urdu (U+06A9/U+06CC/U+06C1)",
+        "--script", "--preset", dest="script", choices=tuple(SCRIPT_PRESETS),
+        default=None,
+        help=(
+            "Normalization preset: raw, urdu-arabic, arabic, devanagari, "
+            "latin, universal (default: raw)"
+        ),
     )
-    parser.add_argument(
-        "--strip-diacritics", action="store_true",
-        help="Remove Arabic/Urdu harakat and combining diacritics (U+0600-U+06FF, U+08A0-U+08FF Mn)",
+
+    def add_normalization_switch(flag, dest, help_text):
+        parser.add_argument(
+            flag, dest=dest, action="store_true", default=None, help=help_text,
+        )
+        parser.add_argument(
+            "--no-" + flag[2:], dest=dest, action="store_false",
+            help="Disable " + dest.replace("_", " ") + " (overrides preset)",
+        )
+
+    add_normalization_switch(
+        "--nfc", "nfc", "Apply Unicode NFC to both inputs",
     )
-    parser.add_argument(
-        "--normalize-punctuation", action="store_true",
-        help="Map Arabic/Urdu punctuation and curly quotes/dashes to ASCII equivalents",
+    add_normalization_switch(
+        "--normalize-arabic-urdu", "normalize_arabic_urdu",
+        "Map Arabic kaf/yeh/heh (U+0643/U+064A/U+0647) to Urdu (U+06A9/U+06CC/U+06C1)",
     )
-    parser.add_argument(
-        "--normalize-digits", action="store_true",
-        help="Map Urdu/Arabic digits (U+06F0-U+06F9, U+0660-U+0669) to ASCII 0-9",
+    add_normalization_switch(
+        "--strip-diacritics", "strip_diacritics",
+        "Remove Arabic/Urdu harakat and combining diacritics (U+0600-U+06FF, U+08A0-U+08FF Mn)",
     )
-    parser.add_argument(
-        "--strip-kashida", action="store_true",
-        help="Remove Arabic tatweel/kashida (U+0640)",
+    add_normalization_switch(
+        "--normalize-punctuation", "normalize_punctuation",
+        "Map Arabic/Urdu punctuation and curly quotes/dashes to ASCII equivalents",
     )
-    parser.add_argument(
-        "--strip-invisible", action="store_true",
-        help="Remove bidi controls and invisible formatting characters",
+    add_normalization_switch(
+        "--normalize-digits", "normalize_digits",
+        "Map Urdu/Arabic digits (U+06F0-U+06F9, U+0660-U+0669) to ASCII 0-9",
     )
-    parser.add_argument(
-        "--normalize-presentation-forms", action="store_true",
-        help="Convert Arabic Presentation Forms-A/B to base Unicode via NFKC",
+    add_normalization_switch(
+        "--strip-kashida", "strip_kashida",
+        "Remove Arabic tatweel/kashida (U+0640)",
+    )
+    add_normalization_switch(
+        "--strip-invisible", "strip_invisible",
+        "Remove bidi controls and invisible formatting characters",
+    )
+    add_normalization_switch(
+        "--normalize-presentation-forms", "normalize_presentation_forms",
+        "Convert Arabic Presentation Forms-A/B to base Unicode via NFKC",
+    )
+    add_normalization_switch(
+        "--normalize-devanagari-punctuation", "normalize_devanagari_punctuation",
+        "Map Devanagari danda/double danda and abbreviation sign to ASCII punctuation",
     )
     parser.add_argument(
         "--format", choices=("text", "json", "csv", "markdown"), default=None,
@@ -790,8 +920,11 @@ def main(argv=None):
         parser.error("--json cannot be combined with --format " + args.format)
     output_format = args.format or ("json" if args.json else "text")
     if args.generate_benchmark is not None:
-        if args.demo or args.compare or args.files:
-            parser.error("--generate-benchmark cannot be combined with files, --demo, or --compare")
+        if args.demo or args.compare or args.files or args.script is not None:
+            parser.error(
+                "--generate-benchmark cannot be combined with files, --demo, "
+                "--compare, or --script"
+            )
         if output_format not in ("text", "json"):
             parser.error("--generate-benchmark supports only text or JSON output")
         try:
@@ -811,6 +944,7 @@ def main(argv=None):
     if args.demo and args.files:
         parser.error("--demo does not take files")
     norm_kwargs = {
+        "script": args.script or "raw",
         "nfc": args.nfc,
         "normalize_arabic_urdu": args.normalize_arabic_urdu,
         "strip_diacritics": args.strip_diacritics,
@@ -819,6 +953,7 @@ def main(argv=None):
         "strip_kashida": args.strip_kashida,
         "strip_invisible": args.strip_invisible,
         "normalize_presentation_forms": args.normalize_presentation_forms,
+        "normalize_devanagari_punctuation": args.normalize_devanagari_punctuation,
     }
     if args.compare:
         if args.demo:
@@ -876,6 +1011,11 @@ def main(argv=None):
         print("Demo | invented text pairs")
     r = report
     counts = r["char_error_counts"]
+    if r["script"] != "raw":
+        print(
+            f"Script {r['script']} | Effective normalization: "
+            f"{_normalization_options_text(r['normalization_options'])}"
+        )
     print(f"Mode {r['normalization']} | Lines {r['lines']} | Exact {r['exact']} | Blank {r['blank']}")
     print(f"CER {percentage(r['cer'])} ({r['char_edits']}/{r['ref_chars']})")
     print(f"WER {percentage(r['wer'])} ({r['word_edits']}/{r['ref_words']})")

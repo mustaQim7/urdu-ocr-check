@@ -373,8 +373,10 @@ class FileTests(unittest.TestCase):
         rows = list(csv.reader(io.StringIO(out)))
         self.assertEqual(len(rows), 2)
         report = dict(zip(rows[0], rows[1]))
-        self.assertEqual(report["version"], "0.5.0")
+        self.assertEqual(report["version"], "0.6.0")
         self.assertEqual(report["normalization"], "raw")
+        self.assertEqual(report["script"], "raw")
+        self.assertFalse(any(json.loads(report["normalization_options"]).values()))
         self.assertEqual(report["lines"], "1")
         self.assertEqual(report["ref_chars"], "8")
         self.assertEqual(report["char_edits"], "2")
@@ -412,9 +414,13 @@ class FileTests(unittest.TestCase):
                 "rank", "engine", "lines", "cer", "wer", "exact", "blank",
                 "ref_chars", "ref_words", "char_edits", "word_edits",
                 "substitutions", "deletions", "insertions", "top_char_errors",
+                "script", "normalization_options",
             ],
         )
         parsed = [dict(zip(rows[0], row)) for row in rows[1:]]
+        self.assertTrue(all(r["script"] == "raw" for r in parsed))
+        self.assertTrue(all(not any(json.loads(r["normalization_options"]).values())
+                            for r in parsed))
         self.assertEqual([r["rank"] for r in parsed], ["1", "2", "3"])
         self.assertEqual(
             [r["engine"] for r in parsed],
@@ -446,8 +452,10 @@ class FileTests(unittest.TestCase):
             line.split("|")[1].strip(): line.split("|")[2].strip()
             for line in lines[2:]
         }
-        self.assertEqual(cells["Version"], "0.5.0")
+        self.assertEqual(cells["Version"], "0.6.0")
+        self.assertEqual(cells["Script"], "raw")
         self.assertEqual(cells["Normalization"], "raw")
+        self.assertEqual(cells["Effective normalization"], "none")
         self.assertEqual(cells["Lines"], "1")
         self.assertEqual(cells["CER"], "25.00%")
         self.assertEqual(cells["WER"], "100.00%")
@@ -474,7 +482,8 @@ class FileTests(unittest.TestCase):
         lines = out.strip().splitlines()
         self.assertEqual(
             lines[0],
-            "| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | Char Edits |",
+            "| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | "
+            "Char Edits | Script | Effective normalization |",
         )
         self.assertTrue(all(line.startswith("| ") and line.endswith(" |")
                             for line in lines))
@@ -487,7 +496,9 @@ class FileTests(unittest.TestCase):
             [row[1] for row in table],
             ["engine_good.txt", "engine_medium.txt", "engine_poor.txt"],
         )
-        self.assertEqual(table[0][4:], ["2", "0", "0"])
+        self.assertEqual(table[0][4:], ["2", "0", "0", "raw", "none"])
+        self.assertTrue(all(row[7] == "raw" and row[8] == "none"
+                            for row in table))
         self.assertGreater(int(table[1][6]), 0)
         self.assertGreater(int(table[2][6]), int(table[1][6]))
         if os.name != "nt":
@@ -517,6 +528,214 @@ class FileTests(unittest.TestCase):
         self.call("--generate-benchmark", self.ref.parent / "unused",
                   "--format", "markdown", code=2)
 
+    def test_cli_script_presets_and_reports(self):
+        self.ref.write_text("کتاب\n", encoding="utf-8")
+        self.pred.write_text("كتاب\n", encoding="utf-8")
+        raw_text = self.call(self.ref, self.pred)
+        self.assertNotIn("Script ", raw_text)
+        self.assertIn("Mode raw |", raw_text)
+        self.assertEqual(self.call(self.ref, self.pred, "--script", "raw"), raw_text)
+
+        cases = (
+            (
+                "urdu-arabic",
+                "\ufedb\u0650\u0640\u200cتاب",
+                "کتاب",
+                "raw+arabic_urdu+strip_diacritics+strip_kashida+"
+                "strip_invisible+presentation_forms",
+            ),
+            (
+                "arabic",
+                "\ufedb\u0650\u0640\u200cتاب",
+                "كتاب",
+                "raw+strip_diacritics+strip_kashida+strip_invisible+"
+                "presentation_forms",
+            ),
+            (
+                "devanagari",
+                "नमस्ते।\u200c",
+                "नमस्ते.",
+                "NFC+punctuation+strip_invisible+devanagari_punctuation",
+            ),
+            (
+                "latin",
+                "“Hello” — it’s\u200b…",
+                '"Hello" - it\'s...',
+                "NFC+punctuation+strip_invisible",
+            ),
+            (
+                "universal",
+                "\ufedb\u200c“Hello”",
+                'ك"Hello"',
+                "NFC+punctuation+strip_invisible+presentation_forms",
+            ),
+        )
+        for script, ref_text, pred_text, mode in cases:
+            with self.subTest(script=script):
+                self.ref.write_text(ref_text + "\n", encoding="utf-8")
+                self.pred.write_text(pred_text + "\n", encoding="utf-8")
+                raw = json.loads(self.call(self.ref, self.pred, "--json"))
+                self.assertEqual(raw["script"], "raw")
+                self.assertFalse(any(raw["normalization_options"].values()))
+                self.assertEqual(raw["exact"], 0)
+                report = json.loads(self.call(
+                    self.ref, self.pred, "--script", script, "--json",
+                ))
+                self.assertEqual(report["script"], script)
+                self.assertEqual(report["normalization"], mode)
+                self.assertEqual((report["exact"], report["char_edits"]), (1, 0))
+                text = self.call(self.ref, self.pred, "--preset", script)
+                self.assertIn(f"Script {script}", text)
+                self.assertIn("Effective normalization:", text)
+                self.assertIn("Mode " + mode, text)
+
+    def test_cli_script_overrides_and_combinations(self):
+        self.ref.write_text("كتاب\n", encoding="utf-8")
+        self.pred.write_text("کتاب\n", encoding="utf-8")
+        base = json.loads(self.call(
+            self.ref, self.pred, "--script", "urdu-arabic", "--json",
+        ))
+        self.assertEqual(base["exact"], 1)
+        override = json.loads(self.call(
+            self.ref, self.pred, "--script", "urdu-arabic",
+            "--no-normalize-arabic-urdu", "--json",
+        ))
+        self.assertEqual(override["exact"], 0)
+        self.assertFalse(
+            override["normalization_options"]["normalize_arabic_urdu"]
+        )
+        self.assertTrue(override["normalization_options"]["strip_kashida"])
+        self.assertEqual(
+            override["normalization"],
+            "raw+strip_diacritics+strip_kashida+strip_invisible+presentation_forms",
+        )
+        interleaved = json.loads(self.call(
+            "--no-normalize-arabic-urdu", self.ref, "--preset", "urdu-arabic",
+            self.pred, "--json",
+        ))
+        self.assertEqual(override, interleaved)
+
+        self.ref.write_text("“۱۲۳”\n", encoding="utf-8")
+        self.pred.write_text('"123"\n', encoding="utf-8")
+        latin_digits = json.loads(self.call(
+            self.ref, self.pred, "--script", "latin",
+            "--normalize-digits", "--json",
+        ))
+        self.assertEqual(latin_digits["exact"], 1)
+        self.assertTrue(latin_digits["normalization_options"]["normalize_digits"])
+        self.assertEqual(
+            latin_digits["normalization"], "NFC+punctuation+digits+strip_invisible"
+        )
+
+        self.ref.write_text("کـتاب\n", encoding="utf-8")
+        self.pred.write_text("کتاب\n", encoding="utf-8")
+        raw_flags = json.loads(self.call(
+            self.ref, self.pred, "--strip-kashida", "--json",
+        ))
+        self.assertEqual(raw_flags["script"], "raw")
+        self.assertEqual(raw_flags["normalization"], "raw+strip_kashida")
+        self.assertEqual(raw_flags["exact"], 1)
+        raw_script_flags = json.loads(self.call(
+            self.ref, self.pred, "--script", "raw", "--strip-kashida", "--json",
+        ))
+        self.assertEqual(raw_flags, raw_script_flags)
+
+        self.ref.write_text("नमस्ते।\u200c\n", encoding="utf-8")
+        self.pred.write_text("नमस्ते.\n", encoding="utf-8")
+        dev = json.loads(self.call(
+            self.ref, self.pred, "--script", "devanagari",
+            "--no-strip-invisible", "--json",
+        ))
+        self.assertEqual(dev["exact"], 0)
+        self.assertFalse(dev["normalization_options"]["strip_invisible"])
+        self.assertEqual(
+            dev["normalization"], "NFC+punctuation+devanagari_punctuation"
+        )
+
+        self.call(self.ref, self.pred, "--script", "klingon", code=2)
+        self.call("--generate-benchmark", self.ref.parent / "unused script",
+                  "--script", "raw", code=2)
+
+    def test_cli_script_metadata_in_json_csv_and_markdown(self):
+        self.ref.write_text("\ufedb\u0650\u0640\u200cتاب\n", encoding="utf-8")
+        self.pred.write_text("کتاب\n", encoding="utf-8")
+        mode = (
+            "raw+arabic_urdu+strip_diacritics+strip_kashida+"
+            "strip_invisible+presentation_forms"
+        )
+        report = json.loads(self.call(
+            self.ref, self.pred, "--script", "urdu-arabic", "--json",
+        ))
+        self.assertEqual(report["script"], "urdu-arabic")
+        self.assertTrue(report["normalization_options"]["strip_kashida"])
+        self.assertTrue(report["normalization_options"]["normalize_presentation_forms"])
+
+        csv_out = self.call(
+            self.ref, self.pred, "--script", "urdu-arabic", "--format", "csv",
+        )
+        rows = list(csv.reader(io.StringIO(csv_out)))
+        parsed = dict(zip(rows[0], rows[1]))
+        self.assertEqual(parsed["script"], "urdu-arabic")
+        self.assertEqual(parsed["normalization"], mode)
+        options = json.loads(parsed["normalization_options"])
+        self.assertTrue(options["strip_kashida"])
+        self.assertTrue(options["normalize_presentation_forms"])
+        self.assertFalse(options["normalize_digits"])
+
+        md_lines = self.call(
+            self.ref, self.pred, "--script", "urdu-arabic", "--format", "markdown",
+        ).strip().splitlines()
+        cells = {
+            line.split("|")[1].strip(): line.split("|")[2].strip()
+            for line in md_lines[2:]
+        }
+        self.assertEqual(cells["Script"], "urdu-arabic")
+        self.assertEqual(cells["Normalization"], mode)
+        self.assertIn("strip_kashida", cells["Effective normalization"])
+        self.assertIn("normalize_presentation_forms",
+                      cells["Effective normalization"])
+
+        engine1 = self.ref.parent / "engine_one.txt"
+        engine2 = self.ref.parent / "engine_two.txt"
+        engine1.write_text("کتاب\n", encoding="utf-8")
+        engine2.write_text("غلط\n", encoding="utf-8")
+        comp = json.loads(self.call(
+            self.ref, "--compare", engine1, engine2,
+            "--script", "urdu-arabic", "--json",
+        ))
+        self.assertEqual(comp["script"], "urdu-arabic")
+        self.assertTrue(comp["normalization_options"]["strip_kashida"])
+        self.assertEqual(comp["winner"], "engine_one.txt")
+        comp_csv = self.call(
+            self.ref, "--compare", engine1, engine2,
+            "--script", "urdu-arabic", "--format", "csv",
+        )
+        comp_rows = list(csv.reader(io.StringIO(comp_csv)))
+        self.assertIn("script", comp_rows[0])
+        self.assertIn("normalization_options", comp_rows[0])
+        for row in comp_rows[1:]:
+            values = dict(zip(comp_rows[0], row))
+            self.assertEqual(values["script"], "urdu-arabic")
+            self.assertTrue(
+                json.loads(values["normalization_options"])["strip_kashida"]
+            )
+        comp_md = self.call(
+            self.ref, "--compare", engine1, engine2,
+            "--script", "urdu-arabic", "--format", "markdown",
+        ).strip().splitlines()
+        self.assertEqual(
+            comp_md[0],
+            "| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | "
+            "Char Edits | Script | Effective normalization |",
+        )
+        rows_md = [
+            [cell.strip() for cell in line.strip("|").split("|")]
+            for line in comp_md[2:]
+        ]
+        self.assertEqual(rows_md[0][1], "engine_one.txt")
+        self.assertEqual(rows_md[0][7], "urdu-arabic")
+        self.assertIn("strip_kashida", rows_md[0][8])
+
     def test_help_is_safe_with_non_ascii_program_path(self):
         from unittest.mock import patch
         with patch("sys.argv", ["C:/Private/اردو/آزمائش.pyz"]):
@@ -527,7 +746,9 @@ class FileTests(unittest.TestCase):
             for flag in ("--normalize-arabic-urdu", "--strip-diacritics",
                          "--normalize-punctuation", "--normalize-digits",
                          "--strip-kashida", "--strip-invisible",
-                         "--normalize-presentation-forms", "--format",
+                         "--normalize-presentation-forms",
+                         "--normalize-devanagari-punctuation", "--format",
+                         "--script", "--preset", "--no-strip-kashida",
                          "--compare", "--generate-benchmark"):
                 self.assertIn(flag, help_text)
             help_text.encode("cp1252")

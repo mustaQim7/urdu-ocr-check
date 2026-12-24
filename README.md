@@ -1,16 +1,17 @@
 [![CI](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mustaQim7/urdu-ocr-check/actions/workflows/ci.yml) [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/downloads/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#why-urdu-ocr-check)
 
-# urdu-ocr-check — Offline Urdu OCR Evaluation (CER, WER, Variants & Error Taxonomy)
+# urdu-ocr-check — Urdu-first & Multilingual Offline OCR Evaluation (CER, WER, Variants, Error Taxonomy)
 
-**Urdu OCR evaluation** for **Nastaliq / Arabic script**: measure **Character Error Rate (CER)**, **Word Error Rate (WER)**, **Arabic vs Urdu kaf/yeh variants**, blank predictions, and character-level errors. **Offline, zero-dependency**, runs on **Python 3.9+** with the standard library only — no pip install or API keys — and ships as a **single-file `.pyz`**.
+**Urdu-first OCR evaluation** for **Nastaliq / Arabic script** with multilingual presets for Arabic, Hindi/Devanagari, English/Latin, and mixed-script documents: measure **Character Error Rate (CER)**, **Word Error Rate (WER)**, **Arabic vs Urdu kaf/yeh variants**, blank predictions, and character-level errors. **Offline, zero-dependency**, runs on **Python 3.9+** with the standard library only — no pip install or API keys — and ships as a **single-file `.pyz`**.
 
 ## Why urdu-ocr-check?
 
 - **Zero external dependencies** — Python standard library only; no pip install or API keys.
 - **Fully offline, privacy-safe local evaluation** — inputs are read and scored on your device, and reports omit full input lines.
 - **Single-file `.pyz` distribution** — download `urdu-ocr-check.pyz` and run it without extraction or installation.
+- **Urdu-first with multilingual presets** — start from raw or choose `urdu-arabic`, `arabic`, `devanagari`, `latin`, or `universal`; individual normalization flags can still be added or disabled.
 - **Blank-line and variant detection** — finds missing predictions and lines that differ only by Arabic vs Urdu kaf/yeh lookalikes.
-- **Configurable normalization flags** — `--strip-kashida`, `--strip-invisible`, `--normalize-presentation-forms`, `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, and `--normalize-digits` (plus `--nfc`), all opt-in.
+- **Configurable normalization flags** — `--strip-kashida`, `--strip-invisible`, `--normalize-presentation-forms`, `--normalize-arabic-urdu`, `--strip-diacritics`, `--normalize-punctuation`, `--normalize-digits`, and `--normalize-devanagari-punctuation` (plus `--nfc`), all opt-in.
 - **Character-level error taxonomy** — exact totals for substitutions, deletions, and insertions, plus top mismatched character pairs.
 - **Report formats** — plain text (default), JSON, RFC4180-safe CSV, and GitHub-flavored Markdown tables for pasting into issues, PRs, or research notes.
 
@@ -127,9 +128,45 @@ printing its text. The scores describe the included examples. To assess a real s
 you have permission to evaluate and record the model, preprocessing, data
 split, script and normalization mode.
 
+## Script presets (Urdu-first & multilingual)
+
+Use `--script` (alias `--preset`) or pass `script=` to `evaluate()` and `compare()`. The default is `raw`, which is identical to v0.5.0 when no flags are passed. Add individual flags to a preset, or use the corresponding `--no-*` switch to disable a preset default.
+
+| Preset | Effective normalization |
+| --- | --- |
+| `raw` | None (default, v0.5.0-compatible) |
+| `urdu-arabic` | Arabic-to-Urdu mapping, diacritics, kashida, invisible marks, presentation forms |
+| `arabic` | Diacritics, kashida, invisible marks, presentation forms (no Urdu kaf/yeh remap) |
+| `devanagari` | NFC, invisible marks, Devanagari danda/punctuation variants |
+| `latin` | NFC, invisible marks, smart quotes/dashes/punctuation to ASCII |
+| `universal` | NFC, invisible marks, presentation forms, punctuation normalization |
+
+```sh
+python ocrcheck.py reflect_urdu.txt ocr_urdu.txt --script urdu-arabic
+python ocrcheck.py reference_hi.txt ocr_hi.txt --script devanagari --json
+python ocrcheck.py reference_en.txt ocr_en.txt --script latin --format markdown
+python ocrcheck.py mixed_ref.txt --compare engine1.txt engine2.txt --script universal
+python ocrcheck.py urdu_ref.txt ocr.txt --script urdu-arabic --no-strip-kashida
+```
+
+```python
+from ocrcheck import evaluate
+
+report = evaluate(
+    ["“Hello” — it’s\u200b…"],
+    ['"Hello" - it\'s...'],
+    script="latin",
+)
+assert report["exact"] == 1
+assert report["script"] == "latin"
+assert report["normalization_options"]["normalize_punctuation"] is True
+```
+
+Reports include the active `script` and `normalization_options` (boolean map of effective settings) in text, JSON, CSV, and Markdown output. The legacy `normalization` mode string and all existing metrics remain unchanged.
+
 ## Compare multiple OCR engines
 
-`--compare` scores two or more prediction files against the same reference file and prints a leaderboard sorted by CER (lowest error first). `--json`, `--format`, and all normalization flags work in compare mode.
+`--compare` scores two or more prediction files against the same reference file and prints a leaderboard sorted by CER (lowest error first). `--json`, `--format`, `--script`, and all normalization flags work in compare mode.
 
 ```sh
 python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt [ENGINE3.txt ...]
@@ -174,26 +211,26 @@ python ocrcheck.py REFERENCE.txt --compare ENGINE1.txt ENGINE2.txt --format csv
 Markdown output is a compact GitHub-flavored table. Single-evaluation markdown has `Metric` and `Value` columns; compare markdown has the same ranked leaderboard columns as the text output:
 
 ```markdown
-| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | Char Edits |
-| ---: | :--- | ---: | ---: | ---: | ---: | ---: |
-| 1 | engine_good.txt | 0.58% | 2.50% | 7 | 0 | 1 |
-| 2 | engine_medium.txt | 13.37% | 50.00% | 0 | 0 | 23 |
-| 3 | engine_poor.txt | 91.86% | 97.50% | 0 | 3 | 158 |
+| Rank | Engine filename | CER | WER | Exact Lines | Blank Lines | Char Edits | Script | Effective normalization |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
+| 1 | engine_good.txt | 0.58% | 2.50% | 7 | 0 | 1 | raw | none |
+| 2 | engine_medium.txt | 13.37% | 50.00% | 0 | 0 | 23 | raw | none |
+| 3 | engine_poor.txt | 91.86% | 97.50% | 0 | 3 | 158 | raw | none |
 ```
 
 CSV output is RFC4180-safe (quoted fields as needed). Single evaluation columns:
 
 ```text
-version,normalization,unicode_version,lines,exact,blank,ref_chars,ref_words,char_edits,word_edits,cer,wer,substitutions,deletions,insertions,top_char_errors
+version,normalization,unicode_version,lines,exact,blank,ref_chars,ref_words,char_edits,word_edits,cer,wer,substitutions,deletions,insertions,top_char_errors,script,normalization_options
 ```
 
 Compare CSV writes one row per ranked engine with columns:
 
 ```text
-rank,engine,lines,cer,wer,exact,blank,ref_chars,ref_words,char_edits,word_edits,substitutions,deletions,insertions,top_char_errors
+rank,engine,lines,cer,wer,exact,blank,ref_chars,ref_words,char_edits,word_edits,substitutions,deletions,insertions,top_char_errors,script,normalization_options
 ```
 
-CER and WER cells are raw ratios (`0.375` is 37.50%); `top_char_errors` is compact JSON in a quoted cell. `--json` cannot be combined with a non-JSON `--format`. `--format json` is equivalent to `--json`.
+CER and WER cells are raw ratios (`0.375` is 37.50%); `top_char_errors` and `normalization_options` are compact JSON in quoted cells. `--json` cannot be combined with a non-JSON `--format`. `--format json` is equivalent to `--json`.
 
 ## Scoring rules
 
@@ -204,8 +241,10 @@ CER and WER cells are raw ratios (`0.375` is 37.50%); `top_char_errors` is compa
   stop the run. The reported line is where one file ends first. It cannot
   identify which earlier line was omitted. A single missing prediction for a
   one-line document needs one blank line, not a zero-byte file.
-- The default is raw text (identical to v0.2.0). Opt in to any combination of
-  normalization flags, recorded in the report's `normalization` field:
+- The default is raw text (identical to v0.5.0 when no preset/flags are passed).
+  Select a multilingual preset with `--script` or opt in to any combination of
+  normalization flags, recorded in the report's `normalization` field along
+  with `script` and effective `normalization_options`:
   - `--nfc` — canonical Unicode normalization (NFC) of both inputs.
   - `--normalize-arabic-urdu` — map Arabic kaf `ك` (`U+0643`) to Urdu `ک`
     (`U+06A9`), Arabic yeh `ي` (`U+064A`) to Urdu `ی` (`U+06CC`), and Arabic
@@ -227,6 +266,12 @@ CER and WER cells are raw ratios (`0.375` is 37.50%); `top_char_errors` is compa
     standard Unicode NFKC mapping. Combine with the flags above for Nastaliq
     OCR output that mixes presentation glyphs, kashida, diacritics, and
     invisible bidi characters.
+  - `--normalize-devanagari-punctuation` — map Devanagari danda (`।`),
+    double danda (`॥`), and abbreviation sign (`॰`) to ASCII punctuation.
+  - Presets bundle these flags for common scripts: `urdu-arabic` (Urdu-first),
+    `arabic` (no Urdu kaf/yeh remap), `devanagari`, `latin`, and `universal`.
+    Individual flags still combine with presets; `--no-*` switches disable a
+    preset default from the CLI.
 - For each line compute Levenshtein distance with unit insert, delete and
   substitute costs. Sum the distances, then divide by total reference units.
   CER uses Unicode code points including spaces. WER splits on whitespace,
@@ -301,21 +346,32 @@ deep = evaluate(
     normalize_presentation_forms=True,
 )
 assert deep["exact"] == 1
+
+preset = evaluate(
+    ["नमस्ते।\u200c"],
+    ["नमस्ते."],
+    script="devanagari",
+)
+assert preset["exact"] == 1
+assert preset["normalization_options"]["normalize_devanagari_punctuation"] is True
 ```
 
 `evaluate` accepts two strings or two iterables of lines. A string is a
 document. An empty string represents one blank line. For streamed input,
 supply one string per line without its line terminator. An empty list means
-zero lines. Opt-in keyword arguments are `nfc=False`,
-`normalize_arabic_urdu=False`, `strip_diacritics=False`,
-`normalize_punctuation=False`, `normalize_digits=False`,
-`strip_kashida=False`, `strip_invisible=False`, and
-`normalize_presentation_forms=False`. `compare()` accepts the same
-normalization options. The default mode
-counts Unicode code points, so a visible letter plus a combining mark can count
-as two units. The report includes `char_error_counts` (dict with
-`substitutions`, `deletions`, and `insertions`) and `top_char_errors` (up to ten
-dicts with `op`, `ref`, `pred`, and `count`).
+zero lines. `script` defaults to `"raw"`; available presets are `raw`,
+`urdu-arabic`, `arabic`, `devanagari`, `latin`, and `universal`. Opt-in
+keyword arguments default to `None` (inherit the preset; off in raw mode) and
+are `nfc`, `normalize_arabic_urdu`, `strip_diacritics`,
+`normalize_punctuation`, `normalize_digits`, `strip_kashida`,
+`strip_invisible`, `normalize_presentation_forms`, and
+`normalize_devanagari_punctuation`; passing `True` or `False` explicitly
+enables or disables that option on top of the preset. `compare()` accepts the
+same options. The default mode counts Unicode code points, so a visible letter
+plus a combining mark can count as two units. The report includes `script`,
+`normalization_options`, `char_error_counts` (dict with `substitutions`,
+`deletions`, and `insertions`), and `top_char_errors` (up to ten dicts with
+`op`, `ref`, `pred`, and `count`).
 
 ## Feedback and privacy
 

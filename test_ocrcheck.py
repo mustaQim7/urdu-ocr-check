@@ -85,7 +85,7 @@ class Check(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exit_status:
             main(["--version"])
         self.assertEqual(exit_status.exception.code, 0)
-        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.5.0")
+        self.assertEqual(output.getvalue().strip(), "Urdu OCR Check 0.6.0")
 
     def test_example_files_match_demo(self):
         examples = Path(__file__).resolve().parent / "examples"
@@ -384,3 +384,190 @@ class Check(unittest.TestCase):
             compare(["a"], {1: ["a"]})
         with self.assertRaises(TypeError):
             compare(["a"], [1])
+
+    def test_default_raw_script_is_backward_compatible(self):
+        default = evaluate(["کتاب"], ["كتاب"])
+        explicit = evaluate(["کتاب"], ["كتاب"], script="raw")
+        self.assertEqual(default, explicit)
+        self.assertEqual(default["script"], "raw")
+        self.assertEqual(default["normalization"], "raw")
+        self.assertFalse(any(default["normalization_options"].values()))
+        comparison = compare(["a"], {"x": ["a"]})
+        self.assertEqual(comparison["script"], "raw")
+        self.assertFalse(any(comparison["normalization_options"].values()))
+
+    def test_script_presets_cover_languages_and_metadata(self):
+        cases = (
+            (
+                "urdu-arabic",
+                ["\ufedb\u0650\u0640\u200cتاب"],
+                ["کتاب"],
+                "raw+arabic_urdu+strip_diacritics+strip_kashida+"
+                "strip_invisible+presentation_forms",
+                ("normalize_arabic_urdu", "strip_diacritics", "strip_kashida",
+                 "strip_invisible", "normalize_presentation_forms"),
+                ("nfc", "normalize_punctuation", "normalize_digits",
+                 "normalize_devanagari_punctuation"),
+            ),
+            (
+                "arabic",
+                ["\ufedb\u0650\u0640\u200cتاب"],
+                ["كتاب"],
+                "raw+strip_diacritics+strip_kashida+strip_invisible+"
+                "presentation_forms",
+                ("strip_diacritics", "strip_kashida", "strip_invisible",
+                 "normalize_presentation_forms"),
+                ("nfc", "normalize_arabic_urdu", "normalize_punctuation",
+                 "normalize_digits", "normalize_devanagari_punctuation"),
+            ),
+            (
+                "devanagari",
+                ["नमस्ते।\u200c"],
+                ["नमस्ते."],
+                "NFC+punctuation+strip_invisible+devanagari_punctuation",
+                ("nfc", "normalize_punctuation", "strip_invisible",
+                 "normalize_devanagari_punctuation"),
+                ("normalize_arabic_urdu", "strip_diacritics",
+                 "normalize_digits", "strip_kashida",
+                 "normalize_presentation_forms"),
+            ),
+            (
+                "latin",
+                ["“Hello” — it’s\u200b…"],
+                ['"Hello" - it\'s...'],
+                "NFC+punctuation+strip_invisible",
+                ("nfc", "normalize_punctuation", "strip_invisible"),
+                ("normalize_arabic_urdu", "strip_diacritics",
+                 "normalize_digits", "strip_kashida",
+                 "normalize_presentation_forms",
+                 "normalize_devanagari_punctuation"),
+            ),
+            (
+                "universal",
+                ["\ufedb\u200c“Hello”"],
+                ['ك"Hello"'],
+                "NFC+punctuation+strip_invisible+presentation_forms",
+                ("nfc", "normalize_punctuation", "strip_invisible",
+                 "normalize_presentation_forms"),
+                ("normalize_arabic_urdu", "strip_diacritics",
+                 "normalize_digits", "strip_kashida",
+                 "normalize_devanagari_punctuation"),
+            ),
+        )
+        for script, ref, pred, mode, enabled, disabled in cases:
+            with self.subTest(script=script):
+                raw = evaluate(ref, pred)
+                self.assertEqual(raw["exact"], 0)
+                self.assertEqual(raw["script"], "raw")
+                self.assertFalse(any(raw["normalization_options"].values()))
+                result = evaluate(ref, pred, script=script)
+                self.assertEqual(result["script"], script)
+                self.assertEqual(result["normalization"], mode)
+                self.assertEqual((result["exact"], result["char_edits"]), (1, 0))
+                self.assertTrue(all(isinstance(value, bool)
+                                    for value in result["normalization_options"].values()))
+                for key in enabled:
+                    self.assertTrue(result["normalization_options"][key], key)
+                for key in disabled:
+                    self.assertFalse(result["normalization_options"][key], key)
+        # Devanagari double danda and Latin NFC/Devanagari double danda checks.
+        self.assertEqual(
+            evaluate(["समाप्त॥"], ["समाप्त.."], script="devanagari")["exact"], 1
+        )
+        self.assertEqual(evaluate(["café"], ["cafe\u0301"], script="latin")["exact"], 1)
+        # Universal is intentionally safe: no Urdu remap, diacritic strip or kashida strip.
+        self.assertEqual(evaluate(["كتاب"], ["کتاب"], script="universal")["exact"], 0)
+        self.assertEqual(evaluate(["بِ"], ["ب"], script="universal")["exact"], 0)
+        self.assertEqual(evaluate(["کـتاب"], ["کتاب"], script="universal")["exact"], 0)
+
+    def test_script_preset_overrides_and_combinations(self):
+        urdu = evaluate(["كتاب"], ["کتاب"], script="urdu-arabic")
+        self.assertEqual(urdu["exact"], 1)
+        no_urdu_map = evaluate(
+            ["كتاب"], ["کتاب"], script="urdu-arabic",
+            normalize_arabic_urdu=False,
+        )
+        self.assertEqual(no_urdu_map["exact"], 0)
+        self.assertFalse(no_urdu_map["normalization_options"]["normalize_arabic_urdu"])
+        self.assertTrue(no_urdu_map["normalization_options"]["strip_kashida"])
+        self.assertEqual(
+            no_urdu_map["normalization"],
+            "raw+strip_diacritics+strip_kashida+strip_invisible+presentation_forms",
+        )
+        self.assertEqual(evaluate(["بِ"], ["ب"], script="urdu-arabic")["exact"], 1)
+        no_diacritics = evaluate(
+            ["بِ"], ["ب"], script="urdu-arabic", strip_diacritics=False,
+        )
+        self.assertEqual(no_diacritics["exact"], 0)
+        self.assertFalse(no_diacritics["normalization_options"]["strip_diacritics"])
+        self.assertTrue(no_diacritics["normalization_options"]["strip_kashida"])
+
+        legacy = evaluate(["کـتاب"], ["کتاب"], strip_kashida=True)
+        explicit_raw = evaluate(
+            ["کـتاب"], ["کتاب"], script="raw", strip_kashida=True,
+        )
+        self.assertEqual(legacy["exact"], 1)
+        self.assertEqual(explicit_raw["normalization"], "raw+strip_kashida")
+        self.assertEqual(explicit_raw["script"], "raw")
+        self.assertEqual(explicit_raw["normalization_options"],
+                         legacy["normalization_options"])
+        self.assertEqual(explicit_raw["exact"], legacy["exact"])
+
+        arabic_plus = evaluate(
+            ["كتاب"], ["کتاب"], script="arabic", normalize_arabic_urdu=True,
+        )
+        self.assertEqual(arabic_plus["exact"], 1)
+        self.assertEqual(
+            arabic_plus["normalization"],
+            "raw+arabic_urdu+strip_diacritics+strip_kashida+strip_invisible+"
+            "presentation_forms",
+        )
+        self.assertTrue(arabic_plus["normalization_options"]["normalize_arabic_urdu"])
+
+        latin_plus = evaluate(
+            ["“۱۲۳”"], ['"123"'], script="latin", normalize_digits=True,
+        )
+        self.assertEqual(latin_plus["exact"], 1)
+        self.assertTrue(latin_plus["normalization_options"]["normalize_digits"])
+        self.assertIn("digits", latin_plus["normalization"])
+
+        devanagari_override = evaluate(
+            ["नमस्ते।\u200c"], ["नमस्ते."], script="devanagari",
+            strip_invisible=False,
+        )
+        self.assertEqual(devanagari_override["exact"], 0)
+        self.assertFalse(
+            devanagari_override["normalization_options"]["strip_invisible"]
+        )
+        self.assertEqual(
+            devanagari_override["normalization"],
+            "NFC+punctuation+devanagari_punctuation",
+        )
+
+    def test_compare_script_forwarding_and_invalid_preset(self):
+        ref = ["كتاب"]
+        engines = {"arabic": ["كتاب"], "urdu": ["کتاب"]}
+        urdu = compare(ref, engines, script="urdu-arabic")
+        self.assertEqual(urdu["script"], "urdu-arabic")
+        self.assertEqual(
+            urdu["normalization"],
+            "raw+arabic_urdu+strip_diacritics+strip_kashida+strip_invisible+"
+            "presentation_forms",
+        )
+        self.assertTrue(urdu["normalization_options"]["normalize_arabic_urdu"])
+        self.assertTrue(all(engine["cer"] == 0 for engine in urdu["engines"]))
+        arabic = compare(ref, engines, script="arabic")
+        self.assertEqual(arabic["script"], "arabic")
+        self.assertFalse(arabic["normalization_options"]["normalize_arabic_urdu"])
+        self.assertEqual(arabic["winner"], "arabic")
+        self.assertEqual(arabic["engines"][0]["cer"], 0)
+        self.assertGreater(arabic["engines"][1]["char_edits"], 0)
+        overridden = compare(
+            ref, engines, script="urdu-arabic", normalize_arabic_urdu=False,
+        )
+        self.assertEqual(overridden["winner"], "arabic")
+        self.assertFalse(overridden["normalization_options"]["normalize_arabic_urdu"])
+        with self.assertRaisesRegex(ValueError, "Unknown script preset"):
+            evaluate(["a"], ["a"], script="klingon")
+        with self.assertRaisesRegex(ValueError, "Unknown script preset"):
+            compare(["a"], {"x": ["a"]}, script="klingon")
